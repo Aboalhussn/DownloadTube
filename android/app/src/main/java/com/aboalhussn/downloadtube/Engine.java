@@ -382,6 +382,13 @@ public final class Engine {
             req.addOption("-x");
             req.addOption("--audio-format", "mp3");
             req.addOption("--audio-quality", it.optInt("audioKbps", 192) + "K");
+            // write artist / title / cover into the MP3 so music players don't show "Unknown artist"
+            req.addCommands(java.util.Arrays.asList(
+                    "--parse-metadata", "%(artist,creator,uploader,channel)s:%(meta_artist)s",
+                    "--parse-metadata", "%(track,title)s:%(meta_title)s",
+                    "--replace-in-metadata", "meta_artist", " - Topic$", "",
+                    "--embed-metadata",
+                    "--embed-thumbnail", "--convert-thumbnails", "jpg"));
         } else {
             int h = it.optInt("height", 0);
             boolean noWm = it.optBoolean("noWatermark", false);
