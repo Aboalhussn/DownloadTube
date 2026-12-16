@@ -1,0 +1,506 @@
+package com.aboalhussn.downloadtube;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.content.ContentResolver;
+import android.content.Context;
+import android.database.Cursor;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.util.Log;
+
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.core.app.ApplicationProvider;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+
+import com.yausername.youtubedl_android.YoutubeDL;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.AfterClass;
+import org.junit.Assume;
+import org.junit.BeforeClass;
+import org.junit.FixMethodOrder;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.MethodSorters;
+
+import java.io.File;
+import java.io.FileWriter;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * End-to-end download tests. They go through the real app code path:
+ * Engine.info (what the download sheet calls) -> DownloaderPlugin.enqueue (what Downloader.start calls)
+ * -> DownloadService (foreground service, yt-dlp, ffmpeg) -> Engine.saveToGallery (MediaStore).
+ * Then the saved gallery file is checked with MediaStore + MediaMetadataRetriever.
+ */
+@RunWith(AndroidJUnit4.class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+public class DownloadE2ETest {
+    private static final String TAG = "DT.E2E";
+    private static final long DL_TIMEOUT = 10 * 60_000L;
+
+    // YouTube: Rick Astley - Never Gonna Give You Up (3:33, has 1080p) / fallback: "Me at the zoo" (19 s)
+    private static final String YT = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    private static final String YT_FALLBACK = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
+    private static final String[] TIKTOK = {
+            "https://www.tiktok.com/@leenabhushan/video/6748451240264420610",
+            "https://www.tiktok.com/@hankgreen1/video/7047596209028074758",
+    };
+    private static final String[] INSTAGRAM = {
+            "https://www.instagram.com/reel/Chunk8-jurw/",
+            "https://www.instagram.com/reel/CDUMkliABpa/",
+    };
+    private static final String[] GENERIC = {
+            "https://vimeo.com/76979871",
+            "https://www.dailymotion.com/video/x5kesuj",
+            "https://archive.org/details/BigBuckBunny_124",
+    };
+    // big enough files so a pause can land mid-download
+    private static final String[] PAUSE_SOURCES = {
+            "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4",
+            "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_30MB.mp4",
+            YT,
+    };
+
+    private static Context ctx;
+    private static File results;
+    private static ActivityScenario<MainActivity> scenario;
+
+    interface Body { String run() throws Exception; }
+
+    @BeforeClass
+    public static void setUp() throws Exception {
+        ctx = ApplicationProvider.getApplicationContext();
+        results = new File(ctx.getExternalFilesDir(null), "e2e-results.txt");
+        //noinspection ResultOfMethodCallIgnored
+        results.delete();
+        // The real app starts downloads while its activity is on screen; keep it in the foreground.
+        try {
+            scenario = ActivityScenario.launch(MainActivity.class);
+        } catch (Throwable t) {
+            record("setup", "INFO", "MainActivity launch failed: " + t);
+        }
+        long t0 = System.currentTimeMillis();
+        Engine.init(ctx);
+        assertTrue("engine init failed: " + Engine.initError(), Engine.isReady());
+        String before = YoutubeDL.getInstance().versionName(ctx);
+        if (before == null) before = YoutubeDL.getInstance().version(ctx);
+        String st;
+        try {
+            st = String.valueOf(YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel._STABLE));
+        } catch (Throwable e) {
+            st = "update failed: " + e;
+        }
+        String after = YoutubeDL.getInstance().versionName(ctx);
+        if (after == null) after = YoutubeDL.getInstance().version(ctx);
+        record("setup", "INFO", "engine ready in " + (System.currentTimeMillis() - t0) + " ms; yt-dlp " + before + " -> " + after + " (" + st + ")");
+    }
+
+    @AfterClass
+    public static void tearDown() {
+        if (scenario != null) try { scenario.close(); } catch (Throwable ignored) { }
+    }
+
+    // ------------------------------------------------------------------ cases
+
+    @Test
+    public void a_youtube720() {
+        runCase("a. YouTube 720p", () -> {
+            Pick p = infoFirst(YT, YT_FALLBACK);
+            JSONObject done = download(p, opts("video", 720, 0, null, null, null));
+            Media m = verify(done, false);
+            assertTrue("no audio track", m.hasAudio);
+            boolean has720 = hasQuality(p.info, 720);
+            assertTrue("min side " + m.minSide() + " > 720", m.minSide() <= 720);
+            if (has720) assertTrue("720p was offered but got " + m.minSide() + "p", m.minSide() >= 648);
+            assertDur(p.info.optDouble("duration") * 1000, m.durMs, 3000);
+            return p.note + m + " offered=" + qualities(p.info);
+        });
+    }
+
+    @Test
+    public void b_youtubeMp3() {
+        runCase("b. YouTube MP3 192k", () -> {
+            Pick p = infoFirst(YT, YT_FALLBACK);
+            JSONObject done = download(p, opts("audio", 0, 192, null, null, null));
+            Media m = verify(done, true);
+            assertEquals("audio/mpeg", m.mmrMime);
+            assertTrue("bitrate " + m.bitrate + " not ~192k", m.bitrate >= 150_000 && m.bitrate <= 240_000);
+            assertDur(p.info.optDouble("duration") * 1000, m.durMs, 3000);
+            return p.note + m;
+        });
+    }
+
+    @Test
+    public void c_youtubeTrim() {
+        runCase("c. YouTube trim 10-25 s", () -> {
+            Pick p = infoFirst(YT, YT_FALLBACK);
+            long s = 10, e = 25;
+            if (p.info.optDouble("duration") < 26) { s = 2; e = 17; }
+            JSONObject done = download(p, opts("video", 360, 0, s, e, null));
+            Media m = verify(done, false);
+            assertDur((e - s) * 1000, m.durMs, 2000);
+            return p.note + "section " + s + "-" + e + " -> " + m;
+        });
+    }
+
+    @Test
+    public void d_youtube360() {
+        runCase("d. YouTube 360p", () -> {
+            Pick p = infoFirst(YT, YT_FALLBACK);
+            JSONObject done = download(p, opts("video", 360, 0, null, null, null));
+            Media m = verify(done, false);
+            assertTrue("min side " + m.minSide() + " > 360", m.minSide() <= 360);
+            assertTrue("no audio track", m.hasAudio);
+            return p.note + m;
+        });
+    }
+
+    @Test
+    public void e_tiktokNoWatermark() {
+        runCase("e. TikTok no-watermark", () -> {
+            Pick p = infoFirst(TIKTOK);
+            boolean wm = p.info.optBoolean("watermarkable");
+            // the sheet only sends noWatermark when info says the video has a watermarked variant
+            JSONObject done = download(p, opts("video", 0, 0, null, null, wm ? Boolean.TRUE : null));
+            Media m = verify(done, false);
+            return p.note + "watermarkable=" + wm + " " + m;
+        });
+    }
+
+    @Test
+    public void f_instagramReel() {
+        runCase("f. Instagram reel (no login)", () -> {
+            Pick p = infoFirst(INSTAGRAM);
+            JSONObject done = download(p, opts("video", 0, 0, null, null, null));
+            Media m = verify(done, false);
+            return p.note + m;
+        });
+    }
+
+    @Test
+    public void g_otherPlatform() {
+        runCase("g. Other platform", () -> {
+            List<String> errs = new ArrayList<>();
+            for (String u : GENERIC) {
+                try {
+                    Pick p = infoFirst(u);
+                    JSONObject done = download(p, opts("video", 720, 0, null, null, null));
+                    Media m = verify(done, false);
+                    return p.note + m + (errs.isEmpty() ? "" : " | earlier: " + errs);
+                } catch (Throwable t) {
+                    errs.add(u + " => " + short1(t));
+                }
+            }
+            throw new AssertionError("all sources failed: " + errs);
+        });
+    }
+
+    @Test
+    public void h_pauseResume() {
+        runCase("h. Pause + resume", () -> {
+            List<String> errs = new ArrayList<>();
+            for (String u : PAUSE_SOURCES) {
+                try {
+                    return pauseResume(u);
+                } catch (Inconclusive t) {
+                    errs.add(u + " => " + t.getMessage());
+                } catch (Throwable t) {
+                    if (isBlocked(String.valueOf(t.getMessage()))) { errs.add(u + " => " + short1(t)); continue; }
+                    throw t;
+                }
+            }
+            throw new AssertionError("no source could be paused mid-download: " + errs);
+        });
+    }
+
+    static final class Inconclusive extends Exception { Inconclusive(String m) { super(m); } }
+
+    private String pauseResume(String url) throws Exception {
+        Pick p;
+        try { p = infoFirst(url); } catch (Throwable t) { throw new Inconclusive("info: " + short1(t)); }
+        JSONObject it = buildItem(p, opts("video", 720, 0, null, null, null));
+        String id = DownloaderPlugin.enqueue(ctx, it);
+        long t0 = System.currentTimeMillis();
+        JSONObject s;
+        while (true) {
+            s = snap(id);
+            String st = s.optString("status");
+            if ("done".equals(st)) throw new Inconclusive("finished before it could be paused");
+            if ("failed".equals(st)) throw new Inconclusive("failed before pause: " + s.optString("error"));
+            if ("running".equals(st) && s.optDouble("progress") >= 2) break;
+            if (System.currentTimeMillis() - t0 > 4 * 60_000L) throw new Inconclusive("no progress in 4 min");
+            Thread.sleep(200);
+        }
+        double before = s.optDouble("progress");
+        DownloadService.pause(ctx, id);
+        JSONObject paused = waitFor(id, 60_000L, "paused", "done", "failed");
+        assertEquals("status after pause (error=" + paused.optString("error") + ")", "paused", paused.optString("status"));
+        double atPause = paused.optDouble("progress");
+        Thread.sleep(3000);
+        JSONObject still = snap(id);
+        assertEquals("still paused after 3 s", "paused", still.optString("status"));
+        assertTrue("progress moved while paused: " + atPause + " -> " + still.optDouble("progress"), still.optDouble("progress") <= atPause + 0.01);
+        File tmp = new File(ctx.getCacheDir(), "dl/" + id);
+        long partial = dirSize(tmp);
+        assertTrue("no partial data kept in " + tmp, partial > 0);
+
+        DownloadService.run(ctx, id); // what DownloaderPlugin.resume does
+        double firstAfter = -1;
+        long t1 = System.currentTimeMillis();
+        JSONObject fin;
+        while (true) {
+            fin = snap(id);
+            String st = fin.optString("status");
+            if (firstAfter < 0 && "running".equals(st) && fin.optDouble("progress") > 0) firstAfter = fin.optDouble("progress");
+            if ("done".equals(st) || "failed".equals(st)) break;
+            if (System.currentTimeMillis() - t1 > DL_TIMEOUT) throw new AssertionError("resume timed out at " + fin);
+            Thread.sleep(250);
+        }
+        assertEquals("status after resume (error=" + fin.optString("error") + ")", "done", fin.optString("status"));
+        Media m = verify(fin, false);
+        assertTrue("temp folder not cleaned up", !tmp.exists() || dirSize(tmp) == 0);
+        return p.note + String.format(Locale.ROOT, "paused at %.1f%% (store %.1f%%), partial=%d B, first progress after resume=%.1f%%, final %s",
+                before, atPause, partial, firstAfter, m);
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    static final class Pick { String url; JSONObject info; String note; }
+
+    private static Pick infoFirst(String... urls) throws Exception {
+        List<String> errs = new ArrayList<>();
+        for (String u : urls) {
+            long t0 = System.currentTimeMillis();
+            try {
+                JSONObject info = Engine.info(ctx, u);
+                Log.i(TAG, "info " + u + " -> " + info.toString().substring(0, Math.min(800, info.toString().length())));
+                assertTrue("empty title", !info.optString("title").isEmpty());
+                assertTrue("duration <= 0", info.optDouble("duration", 0) > 0);
+                assertTrue("no qualities", info.optJSONArray("qualities") != null && info.optJSONArray("qualities").length() > 0);
+                Pick p = new Pick();
+                p.url = u;
+                p.info = info;
+                p.note = String.format(Locale.ROOT, "[%s] info ok %dms: \"%s\" %.0fs %s; ", u, System.currentTimeMillis() - t0,
+                        trunc(info.optString("title"), 40), info.optDouble("duration"), info.optString("extractor"));
+                if (!errs.isEmpty()) p.note += "(fallback after: " + errs + ") ";
+                return p;
+            } catch (Throwable t) {
+                Log.w(TAG, "info failed " + u + ": " + t.getMessage());
+                errs.add(u + " => " + short1(t));
+            }
+        }
+        throw new Exception("info failed: " + String.join(" || ", errs));
+    }
+
+    private static JSONObject opts(String kind, int height, int kbps, Long start, Long end, Boolean noWm) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("kind", kind);
+        o.put("height", "video".equals(kind) ? height : 0);
+        o.put("audioKbps", kbps > 0 ? kbps : 192);
+        if (start != null) o.put("start", start);
+        if (end != null) o.put("end", end);
+        if (noWm != null) o.put("noWatermark", noWm);
+        return o;
+    }
+
+    /** Same fields the download sheet passes to Downloader.start. */
+    private static JSONObject buildItem(Pick p, JSONObject o) throws Exception {
+        JSONObject it = new JSONObject(o.toString());
+        it.put("url", p.info.optString("url", p.url));
+        it.put("title", p.info.optString("title"));
+        it.put("thumbnail", p.info.optString("thumbnail"));
+        it.put("extractor", p.info.optString("extractor"));
+        it.put("duration", p.info.optDouble("duration"));
+        return it;
+    }
+
+    private static JSONObject download(Pick p, JSONObject o) throws Exception {
+        String id = DownloaderPlugin.enqueue(ctx, buildItem(p, o));
+        long t0 = System.currentTimeMillis();
+        JSONObject fin = waitFor(id, DL_TIMEOUT, "done", "failed");
+        Log.i(TAG, "download " + id + " finished in " + (System.currentTimeMillis() - t0) + " ms: " + fin);
+        if (!"done".equals(fin.optString("status"))) throw new Exception("download failed: " + fin.optString("error"));
+        return fin;
+    }
+
+    private static JSONObject snap(String id) throws Exception {
+        Store s = Store.get(ctx);
+        synchronized (s) {
+            JSONObject o = s.find(id);
+            if (o == null) throw new AssertionError("item " + id + " vanished from the store");
+            return new JSONObject(o.toString());
+        }
+    }
+
+    private static JSONObject waitFor(String id, long timeout, String... statuses) throws Exception {
+        long t0 = System.currentTimeMillis();
+        JSONObject o;
+        while (true) {
+            o = snap(id);
+            for (String st : statuses) if (st.equals(o.optString("status"))) return o;
+            if (System.currentTimeMillis() - t0 > timeout) throw new AssertionError("timeout waiting for " + String.join("/", statuses) + ", last: " + o);
+            Thread.sleep(500);
+        }
+    }
+
+    static final class Media {
+        String uri, relPath, name, storeMime, mmrMime;
+        long size, readBytes, durMs;
+        int w, h, rot, bitrate;
+        boolean hasVideo, hasAudio;
+        int minSide() { return Math.min(w, h); }
+        @Override public String toString() {
+            return String.format(Locale.ROOT, "file=%s%s size=%d mime=%s/%s dur=%.1fs %s%s br=%d",
+                    relPath, name, size, storeMime, mmrMime, durMs / 1000.0,
+                    hasVideo ? (w + "x" + h + (rot != 0 ? " rot" + rot : "")) : "no-video", hasAudio ? " +audio" : " no-audio", bitrate);
+        }
+    }
+
+    private static Media verify(JSONObject done, boolean audio) throws Exception {
+        Media m = new Media();
+        m.uri = done.optString("fileUri");
+        assertTrue("fileUri is not content:// : " + m.uri, m.uri.startsWith("content://"));
+        assertEquals("item mime", audio ? "audio/mpeg" : "video/mp4", done.optString("mime"));
+        ContentResolver cr = ctx.getContentResolver();
+        Uri uri = Uri.parse(m.uri);
+        try (Cursor c = cr.query(uri, new String[]{MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.IS_PENDING}, null, null, null)) {
+            assertNotNull("MediaStore query returned null", c);
+            assertTrue("no MediaStore row for " + m.uri, c.moveToFirst());
+            m.relPath = c.getString(0);
+            m.name = c.getString(1);
+            m.size = c.getLong(2);
+            m.storeMime = c.getString(3);
+            assertEquals("still pending", 0, c.getInt(4));
+        }
+        assertEquals("gallery folder", (audio ? "Music" : "Movies") + "/DownloadTube/", m.relPath);
+        try (InputStream in = cr.openInputStream(uri)) {
+            byte[] buf = new byte[1 << 16]; int n;
+            while ((n = in.read(buf)) > 0) m.readBytes += n;
+        }
+        assertTrue("empty file", m.readBytes > 0);
+        if (m.size <= 0) m.size = m.readBytes;
+        assertEquals("MediaStore size vs bytes read", m.size, m.readBytes);
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(ctx, uri);
+            m.durMs = parseL(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+            m.hasVideo = "yes".equals(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
+            m.hasAudio = "yes".equals(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO));
+            m.w = (int) parseL(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+            m.h = (int) parseL(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+            m.rot = (int) parseL(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
+            m.bitrate = (int) parseL(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE));
+            m.mmrMime = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE);
+        } finally {
+            r.release();
+        }
+        assertTrue("duration is 0 (" + m + ")", m.durMs > 0);
+        if (audio) {
+            assertTrue("audio file has no audio track (" + m + ")", m.hasAudio);
+            assertTrue("audio file has a video track (" + m + ")", !m.hasVideo);
+            assertEquals("MediaStore mime", "audio/mpeg", m.storeMime);
+        } else {
+            assertTrue("video file has no video track (" + m + ")", m.hasVideo && m.w > 0 && m.h > 0);
+            assertTrue("unexpected video mime " + m.storeMime, m.storeMime != null && m.storeMime.startsWith("video/"));
+        }
+        Log.i(TAG, "verified " + m);
+        return m;
+    }
+
+    private static void assertDur(double wantMs, long gotMs, long tolMs) {
+        if (wantMs <= 0) return;
+        assertTrue(String.format(Locale.ROOT, "duration %.1fs, expected %.1fs ±%.0fs", gotMs / 1000.0, wantMs / 1000.0, tolMs / 1000.0),
+                Math.abs(gotMs - wantMs) <= tolMs);
+    }
+
+    private static boolean hasQuality(JSONObject info, int h) {
+        JSONArray qs = info.optJSONArray("qualities");
+        for (int i = 0; qs != null && i < qs.length(); i++) if (qs.optJSONObject(i).optInt("height") == h) return true;
+        return false;
+    }
+
+    private static String qualities(JSONObject info) {
+        JSONArray qs = info.optJSONArray("qualities");
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; qs != null && i < qs.length(); i++) b.append(i > 0 ? "," : "").append(qs.optJSONObject(i).optInt("height"));
+        return b.toString();
+    }
+
+    private static long dirSize(File d) {
+        File[] fs = d.listFiles();
+        long n = 0;
+        if (fs != null) for (File f : fs) n += f.isDirectory() ? dirSize(f) : f.length();
+        return n;
+    }
+
+    private static long parseL(String s) {
+        try { return s == null ? 0 : Long.parseLong(s.trim()); } catch (Exception e) { return 0; }
+    }
+
+    private static String trunc(String s, int n) { return s.length() > n ? s.substring(0, n) + "…" : s; }
+
+    /** First ERROR line (or last line) of a yt-dlp failure, plus a JS-runtime warning if present. */
+    static String short1(Throwable t) {
+        String m = String.valueOf(t.getMessage());
+        String err = null, js = null;
+        for (String l : m.split("\n")) {
+            String x = l.trim();
+            if (err == null && x.startsWith("ERROR:")) err = x;
+            if (js == null && x.toLowerCase(Locale.ROOT).contains("javascript runtime")) js = x;
+        }
+        if (err == null) {
+            String[] ls = m.split("\n");
+            err = ls[ls.length - 1].trim();
+        }
+        String out = trunc(err, 400);
+        if (js != null) out += " [" + trunc(js, 160) + "]";
+        return out;
+    }
+
+    static boolean isBlocked(String msg) {
+        String m = msg.toLowerCase(Locale.ROOT);
+        return m.contains("sign in to confirm") || m.contains("not a bot") || m.contains("login required")
+                || m.contains("log in for access") || m.contains("rate-limit") || m.contains("rate limit")
+                || m.contains("http error 429") || m.contains("too many requests")
+                || m.contains("requested content is not available") || m.contains("use --cookies")
+                || m.contains("unable to extract webpage video data") || m.contains("your ip address is blocked")
+                || m.contains("blocked it in your country");
+    }
+
+    private static void runCase(String name, Body b) {
+        long t0 = System.currentTimeMillis();
+        try {
+            String ev = b.run();
+            record(name, "PASS", ev + " (" + (System.currentTimeMillis() - t0) / 1000 + "s)");
+        } catch (Throwable t) {
+            String msg = String.valueOf(t.getMessage());
+            Log.e(TAG, name + " failed", t);
+            if (isBlocked(msg)) {
+                record(name, "BLOCKED BY PLATFORM (CI IP)", short1(t));
+                Assume.assumeTrue(name + " blocked by platform: " + short1(t), false);
+            }
+            record(name, "FAIL", t.getClass().getSimpleName() + ": " + trunc(msg, 1500));
+            if (t instanceof RuntimeException) throw (RuntimeException) t;
+            if (t instanceof Error) throw (Error) t;
+            throw new AssertionError(t);
+        }
+    }
+
+    private static synchronized void record(String name, String verdict, String evidence) {
+        String line = "E2E_RESULT | " + name + " | " + verdict + " | " + evidence.replace('\n', ' ');
+        Log.i(TAG, line);
+        try (FileWriter w = new FileWriter(results, true)) {
+            w.write(line + "\n");
+        } catch (Exception ignored) { }
+    }
+}
