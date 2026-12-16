@@ -68,8 +68,8 @@ public class DownloadE2ETest {
             "https://www.tiktok.com/@hankgreen1/video/7047596209028074758",
     };
     private static final String[] INSTAGRAM = {
-            "https://www.instagram.com/reel/Chunk8-jurw/",
             "https://www.instagram.com/reel/CDUMkliABpa/",
+            "https://www.instagram.com/reel/Chunk8-jurw/",
     };
     private static final String[] GENERIC = {
             "https://vimeo.com/76979871",
