@@ -1,0 +1,7 @@
+{
+  "appId": "com.aboalhussn.downloadtube",
+  "appName": "DownloadTube",
+  "webDir": "dist",
+  "android": { "backgroundColor": "#070f24" },
+  "plugins": { "StatusBar": { "overlaysWebView": true, "style": "DARK" } }
+}

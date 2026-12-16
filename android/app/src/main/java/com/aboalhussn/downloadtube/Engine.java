@@ -1,0 +1,314 @@
+package com.aboalhussn.downloadtube;
+
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Log;
+
+import com.yausername.ffmpeg.FFmpeg;
+import com.yausername.youtubedl_android.YoutubeDL;
+import com.yausername.youtubedl_android.YoutubeDLRequest;
+import com.yausername.youtubedl_android.YoutubeDLResponse;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Locale;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import kotlin.Unit;
+import kotlin.jvm.functions.Function3;
+
+/** Wraps yt-dlp (youtubedl-android): reading video info, building the command, saving to the gallery. */
+public final class Engine {
+    private static final String TAG = "DT.Engine";
+    private static volatile boolean ready = false;
+    private static volatile String initError = null;
+    private static final Object LOCK = new Object();
+    private static final int[] STD = {2160, 1440, 1080, 720, 480, 360, 240};
+
+    private Engine() {}
+
+    /** Unpacks Python, yt-dlp and ffmpeg on first run. Safe to call many times. */
+    public static void init(Context ctx) {
+        synchronized (LOCK) {
+            if (ready) return;
+            try {
+                YoutubeDL.getInstance().init(ctx.getApplicationContext());
+                FFmpeg.getInstance().init(ctx.getApplicationContext());
+                ready = true;
+                initError = null;
+            } catch (Exception e) {
+                initError = String.valueOf(e.getMessage());
+                Log.e(TAG, "init failed", e);
+            }
+        }
+    }
+
+    public static boolean isReady() { return ready; }
+    public static String initError() { return initError; }
+
+    static File cookiesFile(Context ctx) { return new File(ctx.getFilesDir(), "cookies/instagram.txt"); }
+
+    private static void addCookies(Context ctx, YoutubeDLRequest req, String url) {
+        File c = cookiesFile(ctx);
+        if (c.exists() && url.toLowerCase(Locale.ROOT).contains("instagram.")) req.addOption("--cookies", c.getAbsolutePath());
+    }
+
+    /** Runs `yt-dlp -J --flat-playlist` and turns the result into what the sheet needs. */
+    public static JSONObject info(Context ctx, String url) throws Exception {
+        init(ctx);
+        if (!ready) throw new Exception("engine not ready: " + initError);
+        YoutubeDLRequest req = new YoutubeDLRequest(url);
+        req.addOption("-J");
+        req.addOption("--flat-playlist");
+        req.addOption("--no-warnings");
+        addCookies(ctx, req, url);
+        YoutubeDLResponse res = YoutubeDL.getInstance().execute(req, null, null);
+        JSONObject j = new JSONObject(res.getOut());
+
+        JSONObject o = new JSONObject();
+        o.put("url", url);
+        o.put("title", firstNonEmpty(j.optString("title"), j.optString("fulltitle"), j.optString("id")));
+        o.put("uploader", firstNonEmpty(j.optString("uploader"), j.optString("channel"), j.optString("uploader_id")));
+        o.put("duration", j.optDouble("duration", 0));
+        o.put("thumbnail", bestThumb(j));
+        String extractor = firstNonEmpty(j.optString("extractor_key"), j.optString("extractor"), "generic").toLowerCase(Locale.ROOT);
+        o.put("extractor", extractor);
+
+        boolean playlist = "playlist".equals(j.optString("_type")) && j.has("entries");
+        o.put("isPlaylist", playlist);
+        JSONArray entries = new JSONArray();
+        if (playlist) {
+            JSONArray es = j.optJSONArray("entries");
+            for (int i = 0; es != null && i < es.length(); i++) {
+                JSONObject e = es.optJSONObject(i);
+                if (e == null) continue;
+                String eu = firstNonEmpty(e.optString("url"), e.optString("webpage_url"));
+                if (!eu.startsWith("http") && extractor.contains("youtube")) eu = "https://www.youtube.com/watch?v=" + e.optString("id");
+                JSONObject x = new JSONObject();
+                x.put("id", e.optString("id", String.valueOf(i)));
+                x.put("title", firstNonEmpty(e.optString("title"), "#" + (i + 1)));
+                x.put("url", eu);
+                x.put("duration", e.optDouble("duration", 0));
+                entries.put(x);
+            }
+        }
+        o.put("entries", entries);
+
+        // qualities: smallest side of the frame (so vertical 1080x1920 counts as 1080p)
+        TreeMap<Integer, Long> best = new TreeMap<>();
+        long audioBytes = 0;
+        boolean watermark = false;
+        JSONArray fmts = j.optJSONArray("formats");
+        for (int i = 0; fmts != null && i < fmts.length(); i++) {
+            JSONObject f = fmts.optJSONObject(i);
+            if (f == null) continue;
+            long size = f.optLong("filesize", 0);
+            if (size <= 0) size = f.optLong("filesize_approx", 0);
+            String note = f.optString("format_note", "") + " " + f.optString("format", "");
+            if (note.toLowerCase(Locale.ROOT).contains("watermark")) watermark = true;
+            String vc = f.optString("vcodec", "none");
+            int w = f.optInt("width", 0), h = f.optInt("height", 0);
+            if (!"none".equals(vc) && h > 0) {
+                int side = w > 0 ? Math.min(w, h) : h;
+                int bucket = 0;
+                for (int s : STD) if (side >= s * 0.9) { bucket = s; break; }
+                if (bucket == 0) bucket = side;
+                Long cur = best.get(bucket);
+                if (cur == null || size > cur) best.put(bucket, size);
+            } else if ("none".equals(vc) && !"none".equals(f.optString("acodec", "none"))) {
+                if (size > audioBytes) audioBytes = size;
+            }
+        }
+        JSONArray qs = new JSONArray();
+        for (Integer k : best.descendingKeySet()) {
+            JSONObject q = new JSONObject();
+            q.put("height", k);
+            q.put("bytes", best.get(k));
+            qs.put(q);
+        }
+        o.put("qualities", qs);
+        o.put("audioBytes", audioBytes);
+        o.put("watermarkable", extractor.contains("tiktok") && watermark);
+        return o;
+    }
+
+    private static String bestThumb(JSONObject j) {
+        String t = j.optString("thumbnail", "");
+        if (!t.isEmpty()) return t;
+        JSONArray ts = j.optJSONArray("thumbnails");
+        if (ts != null && ts.length() > 0) {
+            JSONObject last = ts.optJSONObject(ts.length() - 1);
+            if (last != null) return last.optString("url", "");
+        }
+        return "";
+    }
+
+    static String firstNonEmpty(String... xs) {
+        for (String x : xs) if (x != null && !x.isEmpty() && !"null".equals(x)) return x;
+        return "";
+    }
+
+    /** Builds the yt-dlp request for one download item into its own temp folder. */
+    public static YoutubeDLRequest request(Context ctx, JSONObject it, File dir) {
+        String url = it.optString("url");
+        YoutubeDLRequest req = new YoutubeDLRequest(url);
+        req.addOption("--no-playlist");
+        req.addOption("--no-mtime");
+        req.addOption("--newline");
+        req.addOption("--continue");
+        req.addOption("-o", new File(dir, "%(id)s.%(ext)s").getAbsolutePath());
+        addCookies(ctx, req, url);
+
+        boolean audio = "audio".equals(it.optString("kind"));
+        if (audio) {
+            req.addOption("-f", "ba/b");
+            req.addOption("-x");
+            req.addOption("--audio-format", "mp3");
+            req.addOption("--audio-quality", it.optInt("audioKbps", 192) + "K");
+        } else {
+            int h = it.optInt("height", 0);
+            boolean noWm = it.optBoolean("noWatermark", false);
+            String f = noWm
+                    ? "bv*[format_note!*=watermark]+ba/b[format_note!*=watermark]/bv*+ba/b"
+                    : "bv*+ba/b";
+            req.addOption("-f", f);
+            req.addOption("-S", (h > 0 ? "res:" + h + "," : "") + "vcodec:h264,acodec:m4a");
+            req.addOption("--merge-output-format", "mp4");
+        }
+        if (it.has("start") && it.has("end") && !it.isNull("start") && !it.isNull("end")) {
+            long s = it.optLong("start"), e = it.optLong("end");
+            if (e > s) {
+                req.addOption("--download-sections", "*" + s + "-" + e);
+                req.addOption("--force-keyframes-at-cuts");
+            }
+        }
+        return req;
+    }
+
+    private static final Pattern TOTAL = Pattern.compile("of\\s+~?\\s*([\\d.]+)\\s*([KMG]i?B)");
+    private static final Pattern SPEED = Pattern.compile("at\\s+([\\d.]+\\s*[KMG]i?B/s)");
+
+    public interface Progress { void on(float pct, long etaSec, long totalBytes, String speed); }
+
+    /** Runs a download; throws YoutubeDL.CanceledException when stopped by pause/cancel. */
+    public static void run(Context ctx, String id, JSONObject it, File dir, Progress p) throws Exception {
+        init(ctx);
+        if (!ready) throw new Exception("engine not ready: " + initError);
+        YoutubeDLRequest req = request(ctx, it, dir);
+        Function3<Float, Long, String, Unit> cb = (pct, eta, line) -> {
+            long total = 0; String speed = "";
+            if (line != null) {
+                Matcher m = TOTAL.matcher(line);
+                if (m.find()) total = toBytes(m.group(1), m.group(2));
+                Matcher s = SPEED.matcher(line);
+                if (s.find()) speed = s.group(1).replace("iB", "B");
+            }
+            p.on(pct == null ? 0 : pct, eta == null ? 0 : eta, total, speed);
+            return Unit.INSTANCE;
+        };
+        YoutubeDL.getInstance().execute(req, id, cb);
+    }
+
+    static long toBytes(String num, String unit) {
+        double v = Double.parseDouble(num);
+        switch (unit.charAt(0)) {
+            case 'K': return (long) (v * 1024);
+            case 'M': return (long) (v * 1024 * 1024);
+            case 'G': return (long) (v * 1024 * 1024 * 1024);
+            default: return (long) v;
+        }
+    }
+
+    /** Picks the finished media file in a temp folder. */
+    public static File output(File dir, boolean audio) {
+        File[] fs = dir.listFiles();
+        File pick = null;
+        if (fs == null) return null;
+        for (File f : fs) {
+            String n = f.getName().toLowerCase(Locale.ROOT);
+            if (n.endsWith(".part") || n.endsWith(".ytdl") || n.contains(".temp") || n.endsWith(".json") || n.endsWith(".jpg") || n.endsWith(".webp")) continue;
+            if (audio && !n.endsWith(".mp3")) continue;
+            if (pick == null || f.length() > pick.length()) pick = f;
+        }
+        return pick;
+    }
+
+    public static final class Saved { public String uri; public String mime; public long size; }
+
+    /** Copies a finished file into the gallery: Movies/DownloadTube or Music/DownloadTube. */
+    public static Saved saveToGallery(Context ctx, File src, String title, boolean audio) throws Exception {
+        String ext = src.getName().substring(src.getName().lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        String mime = audio ? "audio/mpeg" : ("webm".equals(ext) ? "video/webm" : "video/mp4");
+        String name = safeName(title) + "." + ext;
+        Saved out = new Saved();
+        out.mime = mime;
+        out.size = src.length();
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentResolver cr = ctx.getContentResolver();
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, (audio ? Environment.DIRECTORY_MUSIC : Environment.DIRECTORY_MOVIES) + "/DownloadTube");
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri coll = audio
+                    ? MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                    : MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            Uri uri = cr.insert(coll, cv);
+            if (uri == null) throw new Exception("could not create gallery entry");
+            try (InputStream in = new FileInputStream(src); OutputStream os = cr.openOutputStream(uri)) {
+                if (os == null) throw new Exception("could not open gallery entry");
+                copy(in, os);
+            }
+            cv.clear();
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            cr.update(uri, cv, null, null);
+            out.uri = uri.toString();
+        } else {
+            File base = Environment.getExternalStoragePublicDirectory(audio ? Environment.DIRECTORY_MUSIC : Environment.DIRECTORY_MOVIES);
+            File dir = new File(base, "DownloadTube");
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            File dst = new File(dir, name);
+            int n = 1;
+            while (dst.exists()) dst = new File(dir, safeName(title) + " (" + (n++) + ")." + ext);
+            try (InputStream in = new FileInputStream(src); OutputStream os = new FileOutputStream(dst)) { copy(in, os); }
+            MediaScannerConnection.scanFile(ctx, new String[]{dst.getAbsolutePath()}, new String[]{mime}, null);
+            out.uri = Uri.fromFile(dst).toString();
+        }
+        return out;
+    }
+
+    static String safeName(String t) {
+        String s = t == null ? "video" : t.replaceAll("[\\\\/:*?\"<>|\\n\\r\\t]", " ").trim();
+        if (s.length() > 80) s = s.substring(0, 80).trim();
+        return s.isEmpty() ? "video" : s;
+    }
+
+    static void copy(InputStream in, OutputStream out) throws java.io.IOException {
+        byte[] buf = new byte[1 << 16]; int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    }
+
+    static void deleteDir(File d) {
+        if (d == null || !d.exists()) return;
+        File[] fs = d.listFiles();
+        if (fs != null) for (File f : fs) { if (f.isDirectory()) deleteDir(f); else //noinspection ResultOfMethodCallIgnored
+            f.delete(); }
+        //noinspection ResultOfMethodCallIgnored
+        d.delete();
+    }
+}
