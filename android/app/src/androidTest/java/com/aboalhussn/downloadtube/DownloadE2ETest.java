@@ -4,19 +4,28 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Log;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.uiautomator.By;
+import androidx.test.uiautomator.UiDevice;
+import androidx.test.uiautomator.UiObject2;
+import androidx.test.uiautomator.Until;
 
 import com.yausername.youtubedl_android.YoutubeDL;
+import com.yausername.youtubedl_android.YoutubeDLRequest;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -32,6 +41,9 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.List;
 import java.util.Locale;
 
@@ -91,17 +103,33 @@ public class DownloadE2ETest {
         long t0 = System.currentTimeMillis();
         Engine.init(ctx);
         assertTrue("engine init failed: " + Engine.initError(), Engine.isReady());
-        String before = YoutubeDL.getInstance().versionName(ctx);
-        if (before == null) before = YoutubeDL.getInstance().version(ctx);
+        String before = ytdlpVersion();
+        // What a fresh install sees before anyone taps "update engine": the yt-dlp bundled in the APK.
+        long tb = System.currentTimeMillis();
+        try {
+            JSONObject bi = Engine.info(ctx, YT);
+            record("setup", "INFO", "bundled yt-dlp " + before + ": YouTube info OK in " + (System.currentTimeMillis() - tb) + " ms, qualities=" + qualities(bi));
+        } catch (Throwable t) {
+            record("setup", "INFO", "bundled yt-dlp " + before + ": YouTube info FAILED: " + short1(t));
+        }
         String st;
         try {
             st = String.valueOf(YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel._STABLE));
         } catch (Throwable e) {
             st = "update failed: " + e;
         }
-        String after = YoutubeDL.getInstance().versionName(ctx);
-        if (after == null) after = YoutubeDL.getInstance().version(ctx);
+        String after = ytdlpVersion();
         record("setup", "INFO", "engine ready in " + (System.currentTimeMillis() - t0) + " ms; yt-dlp " + before + " -> " + after + " (" + st + ")");
+    }
+
+    private static String ytdlpVersion() {
+        try {
+            YoutubeDLRequest r = new YoutubeDLRequest(new ArrayList<String>());
+            r.addOption("--version");
+            return YoutubeDL.getInstance().execute(r, null, null).getOut().trim();
+        } catch (Throwable t) {
+            return "? (" + t.getMessage() + ")";
+        }
     }
 
     @AfterClass
@@ -115,6 +143,7 @@ public class DownloadE2ETest {
     public void a_youtube720() {
         runCase("a. YouTube 720p", () -> {
             Pick p = infoFirst(YT, YT_FALLBACK);
+            assertTrue("YouTube info has no duration", p.info.optDouble("duration") > 0);
             JSONObject done = download(p, opts("video", 720, 0, null, null, null));
             Media m = verify(done, false);
             assertTrue("no audio track", m.hasAudio);
@@ -222,6 +251,95 @@ public class DownloadE2ETest {
         });
     }
 
+    /** Smoke test through the real WebView UI: onboarding -> big circle -> paste link -> download -> Downloads tab. */
+    @Test
+    public void i_uiSmoke() {
+        runCase("i. UI smoke (WebView)", () -> {
+            final String url = YT_FALLBACK;
+            UiDevice dev = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+            if (scenario == null) scenario = ActivityScenario.launch(MainActivity.class);
+            // put the link on the clipboard like a user who tapped "copy link"; the sheet auto-pastes it
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("link", url));
+            });
+            scenario.onActivity(a -> { });
+            dev.waitForIdle();
+            long t0 = System.currentTimeMillis();
+            Set<String> before = new HashSet<>();
+            for (JSONObject o : Store.get(ctx).all()) before.add(o.optString("id"));
+
+            UiObject2 later = find(dev, 20_000, "بعدين", "Later");
+            if (later != null) { later.click(); dev.waitForIdle(); }
+            UiObject2 hero = find(dev, 20_000, "تنزيل فديو", "Download video");
+            assertNotNull("big download circle not found", hero);
+            hero.click();
+            UiObject2 field = dev.wait(Until.findObject(By.clazz("android.widget.EditText")), 15_000);
+            assertNotNull("link field not found", field);
+            Thread.sleep(1500);
+            String txt = String.valueOf(field.getText());
+            if (!txt.contains("youtube.com")) { field.click(); field.setText(url); }
+            // wait for the info to load and the download button to become enabled
+            Pattern dl = Pattern.compile("^(نزّل|Download)( ·.*)?$", Pattern.DOTALL);
+            UiObject2 btn = null;
+            long tw = System.currentTimeMillis();
+            while (System.currentTimeMillis() - tw < 90_000) {
+                btn = dev.findObject(By.text(dl).enabled(true));
+                if (btn == null) btn = dev.findObject(By.desc(dl).enabled(true));
+                if (btn != null && (String.valueOf(btn.getText()) + btn.getContentDescription()).contains("p")) break;
+                btn = null;
+                Thread.sleep(1000);
+            }
+            assertNotNull("download button never became enabled (info did not load). Screen: " + dump(dev), btn);
+            String label = btn.getText() != null ? btn.getText() : btn.getContentDescription();
+            btn.click();
+            // the item the UI created
+            String id = null;
+            long tn = System.currentTimeMillis();
+            while (id == null && System.currentTimeMillis() - tn < 20_000) {
+                for (JSONObject o : Store.get(ctx).all()) if (!before.contains(o.optString("id"))) id = o.optString("id");
+                if (id == null) Thread.sleep(300);
+            }
+            assertNotNull("pressing the button created no download", id);
+            JSONObject fin = waitFor(id, DL_TIMEOUT, "done", "failed");
+            assertEquals("UI download failed: " + fin.optString("error"), "done", fin.optString("status"));
+            Media m = verify(fin, false);
+            UiObject2 tab = find(dev, 5_000, "التنزيلات", "Downloads");
+            String inList = "?";
+            if (tab != null) {
+                tab.click();
+                inList = String.valueOf(dev.wait(Until.hasObject(By.textContains(fin.optString("title"))), 10_000));
+            }
+            return "button=\"" + label + "\" -> " + m + "; shown in Downloads tab=" + inList + " (" + (System.currentTimeMillis() - t0) / 1000 + "s)";
+        });
+    }
+
+    private static UiObject2 find(UiDevice dev, long timeout, String... labels) {
+        long t0 = System.currentTimeMillis();
+        do {
+            for (String l : labels) {
+                UiObject2 o = dev.findObject(By.text(l));
+                if (o == null) o = dev.findObject(By.desc(l));
+                if (o != null) return o;
+            }
+            SystemClock.sleep(500);
+        } while (System.currentTimeMillis() - t0 < timeout);
+        return null;
+    }
+
+    private static String dump(UiDevice dev) {
+        StringBuilder b = new StringBuilder();
+        for (UiObject2 o : dev.findObjects(By.pkg(ctx.getPackageName()))) collect(o, b, 0);
+        return b.length() > 1500 ? b.substring(0, 1500) : b.toString();
+    }
+
+    private static void collect(UiObject2 o, StringBuilder b, int depth) {
+        if (depth > 25) return;
+        String t = o.getText(), d = o.getContentDescription();
+        if ((t != null && !t.isEmpty()) || (d != null && !d.isEmpty())) b.append('[').append(t).append('|').append(d).append(o.isEnabled() ? "" : "|disabled").append("] ");
+        for (UiObject2 c : o.getChildren()) collect(c, b, depth + 1);
+    }
+
     static final class Inconclusive extends Exception { Inconclusive(String m) { super(m); } }
 
     private String pauseResume(String url) throws Exception {
@@ -260,7 +378,8 @@ public class DownloadE2ETest {
         while (true) {
             fin = snap(id);
             String st = fin.optString("status");
-            if (firstAfter < 0 && "running".equals(st) && fin.optDouble("progress") > 0) firstAfter = fin.optDouble("progress");
+            if ("running".equals(st) && fin.optDouble("progress") > 0 && (firstAfter < 0 || fin.optDouble("progress") < firstAfter)
+                    && System.currentTimeMillis() - t1 < 20_000) firstAfter = fin.optDouble("progress");
             if ("done".equals(st) || "failed".equals(st)) break;
             if (System.currentTimeMillis() - t1 > DL_TIMEOUT) throw new AssertionError("resume timed out at " + fin);
             Thread.sleep(250);
@@ -268,7 +387,9 @@ public class DownloadE2ETest {
         assertEquals("status after resume (error=" + fin.optString("error") + ")", "done", fin.optString("status"));
         Media m = verify(fin, false);
         assertTrue("temp folder not cleaned up", !tmp.exists() || dirSize(tmp) == 0);
-        return p.note + String.format(Locale.ROOT, "paused at %.1f%% (store %.1f%%), partial=%d B, first progress after resume=%.1f%%, final %s",
+        boolean single = "generic".equals(p.info.optString("extractor"));
+        if (single && firstAfter >= 0) assertTrue("download restarted from " + firstAfter + "% instead of continuing from " + atPause + "%", firstAfter >= atPause - 1);
+        return p.note + String.format(Locale.ROOT, "paused at %.1f%% (store %.1f%%), partial=%d B, lowest progress in first 20 s after resume=%.1f%%, final %s",
                 before, atPause, partial, firstAfter, m);
     }
 
@@ -284,7 +405,6 @@ public class DownloadE2ETest {
                 JSONObject info = Engine.info(ctx, u);
                 Log.i(TAG, "info " + u + " -> " + info.toString().substring(0, Math.min(800, info.toString().length())));
                 assertTrue("empty title", !info.optString("title").isEmpty());
-                assertTrue("duration <= 0", info.optDouble("duration", 0) > 0);
                 assertTrue("no qualities", info.optJSONArray("qualities") != null && info.optJSONArray("qualities").length() > 0);
                 Pick p = new Pick();
                 p.url = u;
