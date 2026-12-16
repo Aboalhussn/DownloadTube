@@ -282,9 +282,7 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
         bg.execute(() -> {
             Engine.init(getContext());
             JSObject r = new JSObject();
-            String v = YoutubeDL.getInstance().versionName(getContext());
-            if (v == null) v = YoutubeDL.getInstance().version(getContext());
-            r.put("version", v == null ? "" : v);
+            r.put("version", Engine.version(getContext()));
             r.put("ready", Engine.isReady());
             call.resolve(r);
         });
@@ -296,12 +294,10 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
             try {
                 Engine.init(getContext());
                 Engine.awaitUpdate();
-                YoutubeDL.UpdateStatus st = YoutubeDL.getInstance().updateYoutubeDL(getContext(), YoutubeDL.UpdateChannel._STABLE);
-                Engine.markUpdated(getContext());
+                String st = Engine.update(getContext());
                 JSObject r = new JSObject();
-                r.put("status", st == null ? "UNKNOWN" : st.name());
-                String v = YoutubeDL.getInstance().versionName(getContext());
-                r.put("version", v == null ? "" : v);
+                r.put("status", st.startsWith("ALREADY") ? "ALREADY_UP_TO_DATE" : st.startsWith("DONE") ? "DONE" : st);
+                r.put("version", Engine.version(getContext()));
                 call.resolve(r);
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()));

@@ -82,10 +82,8 @@ public final class Engine {
             if (debuggable && new File(app.getFilesDir(), "no-auto-update").exists()) return;
             Thread t = new Thread(() -> {
                 try {
-                    YoutubeDL.UpdateStatus st = YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._STABLE);
-                    markUpdated(app);
-                    lastUpdate = String.valueOf(st);
-                    Log.i(TAG, "yt-dlp auto-update: " + st + " -> " + YoutubeDL.getInstance().versionName(app));
+                    lastUpdate = update(app);
+                    Log.i(TAG, "yt-dlp auto-update: " + lastUpdate);
                 } catch (Throwable e) {
                     // never block downloads: try again on the next start
                     lastUpdate = "failed: " + e.getMessage();
@@ -96,6 +94,77 @@ public final class Engine {
             lastAttempt = System.currentTimeMillis();
             t.start();
         }
+    }
+
+    /**
+     * Updates yt-dlp. The library's updater asks api.github.com, which allows only 60 requests/hour per IP
+     * (shared by everyone behind the same carrier NAT); when that fails we fetch the release straight from
+     * github.com/yt-dlp/yt-dlp/releases/latest/download, which has no such limit.
+     */
+    static String update(Context ctx) throws Exception {
+        Context app = ctx.getApplicationContext();
+        String first;
+        try {
+            YoutubeDL.UpdateStatus st = YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._STABLE);
+            markUpdated(app);
+            return String.valueOf(st);
+        } catch (Throwable e) {
+            Throwable c = e.getCause() != null ? e.getCause() : e;
+            first = c.getClass().getSimpleName() + ": " + c.getMessage();
+            Log.w(TAG, "library update failed, using direct download: " + first);
+        }
+        String r = directUpdate(app);
+        markUpdated(app);
+        return r + " (direct; api: " + first + ")";
+    }
+
+    private static final String K_DIRECT_TAG = "ytdlpDirectTag";
+
+    /** Installed yt-dlp version (release tags are dates, so the larger string is the newer one). */
+    public static String version(Context ctx) {
+        String a = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(K_DIRECT_TAG, "");
+        String b = YoutubeDL.getInstance().version(ctx.getApplicationContext());
+        if (b == null) b = "";
+        String v = a.compareTo(b) >= 0 ? a : b;
+        return v.isEmpty() ? "bundled" : v;
+    }
+
+    private static String directUpdate(Context app) throws Exception {
+        // 1) which tag is latest? github.com answers with a redirect to /releases/tag/<tag>
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("https://github.com/yt-dlp/yt-dlp/releases/latest").openConnection();
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(15000);
+        int code = c.getResponseCode();
+        String loc = c.getHeaderField("Location");
+        c.disconnect();
+        if (loc == null || !loc.contains("/tag/")) throw new Exception("no latest tag (HTTP " + code + ")");
+        String tag = loc.substring(loc.lastIndexOf("/tag/") + 5).trim();
+        android.content.SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String installed = firstNonEmpty(sp.getString(K_DIRECT_TAG, ""), YoutubeDL.getInstance().version(app));
+        File bin = new File(new File(new File(app.getNoBackupFilesDir(), YoutubeDL.baseName), YoutubeDL.ytdlpDirName), YoutubeDL.ytdlpBin);
+        if (tag.equals(installed) && bin.exists()) return "ALREADY_UP_TO_DATE " + tag;
+        // 2) download it next to the current binary, check it, then swap atomically
+        File tmp = new File(bin.getParentFile(), "yt-dlp.download");
+        java.net.HttpURLConnection d = (java.net.HttpURLConnection) new java.net.URL(
+                "https://github.com/yt-dlp/yt-dlp/releases/download/" + tag + "/yt-dlp").openConnection();
+        d.setConnectTimeout(15000);
+        d.setReadTimeout(30000);
+        try (InputStream in = d.getInputStream(); OutputStream out = new FileOutputStream(tmp)) {
+            copy(in, out);
+        } finally {
+            d.disconnect();
+        }
+        byte[] head = new byte[2];
+        try (InputStream in = new FileInputStream(tmp)) { if (in.read(head) != 2) head = new byte[2]; }
+        if (tmp.length() < 1_000_000 || head[0] != '#' || head[1] != '!') {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new Exception("downloaded yt-dlp looks wrong (" + tmp.length() + " bytes)");
+        }
+        if (!tmp.renameTo(bin)) throw new Exception("could not replace yt-dlp");
+        sp.edit().putString(K_DIRECT_TAG, tag).apply();
+        return "DONE " + tag;
     }
 
     /** Remembers that yt-dlp was just updated (also used by the manual "update engine" button). */

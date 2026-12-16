@@ -119,7 +119,7 @@ public class DownloadE2ETest {
             Engine.awaitUpdate();
             String v = ytdlpVersion();
             String st = Engine.lastAutoUpdate();
-            assertTrue("auto-update did not run/succeed: '" + st + "'", st.equals("DONE") || st.equals("ALREADY_UP_TO_DATE"));
+            assertTrue("auto-update did not run/succeed: '" + st + "'", st.startsWith("DONE") || st.startsWith("ALREADY_UP_TO_DATE"));
             assertTrue("still on the bundled yt-dlp " + v, !v.startsWith("2025.11.12"));
             return "auto-update " + st + ", yt-dlp now " + v + " (waited " + (System.currentTimeMillis() - t0) + " ms)";
         });
@@ -326,7 +326,7 @@ public class DownloadE2ETest {
             UiObject2 later = find(dev, 20_000, "بعدين", "Later");
             if (later != null) { later.click(); dev.waitForIdle(); }
             UiObject2 hero = find(dev, 20_000, "تنزيل فديو", "Download video");
-            assertNotNull("big download circle not found", hero);
+            assertNotNull("big download circle not found. Screen: " + dump(dev), hero);
             hero.click();
             UiObject2 field = dev.wait(Until.findObject(By.clazz("android.widget.EditText")), 15_000);
             assertNotNull("link field not found", field);
@@ -374,6 +374,8 @@ public class DownloadE2ETest {
             for (String l : labels) {
                 UiObject2 o = dev.findObject(By.text(l));
                 if (o == null) o = dev.findObject(By.desc(l));
+                if (o == null) o = dev.findObject(By.descContains(l));
+                if (o == null) o = dev.findObject(By.textContains(l));
                 if (o != null) return o;
             }
             SystemClock.sleep(500);
@@ -383,8 +385,8 @@ public class DownloadE2ETest {
 
     private static String dump(UiDevice dev) {
         StringBuilder b = new StringBuilder();
-        for (UiObject2 o : dev.findObjects(By.pkg(ctx.getPackageName()))) collect(o, b, 0);
-        return b.length() > 1500 ? b.substring(0, 1500) : b.toString();
+        for (UiObject2 o : dev.findObjects(By.depth(0))) { b.append("{").append(o.getApplicationPackage()).append("} "); collect(o, b, 0); }
+        return b.length() > 2500 ? b.substring(0, 2500) : b.toString();
     }
 
     private static void collect(UiObject2 o, StringBuilder b, int depth) {
