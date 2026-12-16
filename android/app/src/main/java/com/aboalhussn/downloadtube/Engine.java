@@ -388,7 +388,9 @@ public final class Engine {
                     "--parse-metadata", "%(track,title)s:%(meta_title)s",
                     "--replace-in-metadata", "meta_artist", " - Topic$", "",
                     "--embed-metadata",
-                    "--embed-thumbnail", "--convert-thumbnails", "jpg"));
+                    "--embed-thumbnail", "--convert-thumbnails", "jpg",
+                    // YouTube thumbnails are 16:9; crop the centre to a square like a real album cover
+                    "--ppa", "EmbedThumbnail+FFmpeg_o:-c:v mjpeg -vf crop=\"'if(gt(ih,iw),iw,ih)':'if(gt(iw,ih),ih,iw)'\""));
         } else {
             int h = it.optInt("height", 0);
             boolean noWm = it.optBoolean("noWatermark", false);
