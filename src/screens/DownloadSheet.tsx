@@ -35,10 +35,16 @@ export default function DownloadSheet({ initialUrl, autoPaste, onClose, onStarte
   // auto paste from the clipboard when the sheet opens
   useEffect(() => {
     if (initialUrl || !autoPaste) return;
-    Clipboard.read().then((r) => {
+    // Android only lets an app read the clipboard once its window has focus,
+    // which can lag a moment behind a tap on the floating bubble: try twice.
+    let done = false;
+    const tryRead = () => Clipboard.read().then((r) => {
       const u = pickUrl(r.value || '');
-      if (u) { setUrl(u); setPasted(true); }
+      if (u && !done) { done = true; setUrl(u); setPasted(true); }
     }).catch(() => {});
+    tryRead();
+    const timer = setTimeout(() => { if (!done) tryRead(); }, 700);
+    return () => { done = true; clearTimeout(timer); };
   }, [initialUrl, autoPaste]);
 
   const paste = async () => {
