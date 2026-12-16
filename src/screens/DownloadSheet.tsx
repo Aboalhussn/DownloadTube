@@ -114,7 +114,7 @@ export default function DownloadSheet({ initialUrl, autoPaste, onClose, onStarte
                   {dur > 0 && <span className="n" style={{ position: 'absolute', bottom: 4, left: 4, padding: '0 5px', borderRadius: 5, background: 'rgba(0,0,0,.65)', color: '#fff', fontSize: 11, fontWeight: 600 }}>{fmtTime(dur)}</span>}
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 15, fontWeight: 700, lineHeight: 1.35, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{info.title}</div>
+                  <div dir="auto" style={{ fontSize: 15, fontWeight: 700, lineHeight: 1.35, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{info.title}</div>
                   <div className="muted" style={{ fontSize: 13 }}>{info.uploader}</div>
                   {!info.isPlaylist && <button onClick={() => openPreview(info.url)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 32, color: 'var(--tint)', fontSize: 13, fontWeight: 700 }}><Icon name="play" size={12} />{t.watchFirst}</button>}
                 </div>

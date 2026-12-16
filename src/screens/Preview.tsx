@@ -40,7 +40,7 @@ export default function Preview({ url, onClose, onStarted }: { url: string; onCl
       <section className="pad" style={{ paddingTop: 14, display: 'flex', flexDirection: 'column', gap: 4 }}>
         {info ? (
           <>
-            <h1 style={{ margin: 0, fontSize: 19, fontWeight: 800, lineHeight: 1.35 }}>{info.title}</h1>
+            <h1 dir="auto" style={{ margin: 0, fontSize: 19, fontWeight: 800, lineHeight: 1.35 }}>{info.title}</h1>
             <p className="muted" style={{ margin: 0, fontSize: 13 }}>{info.uploader}</p>
           </>
         ) : err ? <p role="alert" style={{ color: 'var(--bad)', margin: 0 }}>{err}</p> : <p className="muted" style={{ margin: 0 }}>{t.fetching}</p>}

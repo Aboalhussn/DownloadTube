@@ -99,6 +99,11 @@ public class BubbleService extends Service implements Store.Listener {
         Store.get(this).addListener(this);
     }
 
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_NOT_STICKY;
+    }
+
     private void measureScreen() {
         DisplayMetrics dm = getResources().getDisplayMetrics();
         screenW = dm.widthPixels;
@@ -120,7 +125,13 @@ public class BubbleService extends Service implements Store.Listener {
                 .setContentIntent(PendingIntent.getActivity(this, 7, open, PendingIntent.FLAG_IMMUTABLE))
                 .build();
         int type = Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
-        ServiceCompat.startForeground(this, FG_ID, n, type);
+        try {
+            ServiceCompat.startForeground(this, FG_ID, n, type);
+        } catch (Exception e) {
+            // Android 12+/15 refuse a foreground start from the background; the bubble comes back next time the app opens
+            running = false;
+            stopSelf();
+        }
     }
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }

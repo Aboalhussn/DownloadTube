@@ -357,9 +357,9 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
                 int eq = part.indexOf('=');
                 if (eq <= 0) continue;
                 String name = part.substring(0, eq).trim();
-                String dead = name + "=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/";
+                String dead = name + "=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/" + (name.startsWith("__Secure-") || name.startsWith("__Host-") ? "; Secure" : "");
                 cm.setCookie(h, dead);
-                cm.setCookie(h, dead + "; Domain=." + host.replaceFirst("^(www|m|accounts|music)\\.", ""));
+                if (!name.startsWith("__Host-")) cm.setCookie(h, dead + "; Domain=." + host.replaceFirst("^(www|m|accounts|music)\\.", ""));
             }
         }
         cm.flush();
@@ -412,7 +412,12 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
                     dir.mkdirs();
                     File dst = new File(dir, id + "." + ext);
                     try (java.io.InputStream is = open(uri); java.io.OutputStream os = new java.io.FileOutputStream(dst)) { Engine.copy(is, os); }
-                    deleteMedia(uri);
+                    if (!deleteMedia(uri)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        dst.delete();
+                        call.reject("VAULT_GALLERY_DELETE");
+                        return;
+                    }
                     st.update(id, Store.patch("vault", true, "fileUri", Uri.fromFile(dst).toString()), true);
                 } else {
                     if (!it.optBoolean("vault", false)) { call.resolve(); return; }
@@ -432,12 +437,15 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
         return new java.io.FileInputStream(new File(Uri.parse(uri).getPath()));
     }
 
-    private void deleteMedia(String uri) {
+    private boolean deleteMedia(String uri) {
         try {
-            if (uri.startsWith("content://")) getContext().getContentResolver().delete(Uri.parse(uri), null, null);
-            else if (uri.startsWith("file://")) //noinspection ResultOfMethodCallIgnored
-                new File(Uri.parse(uri).getPath()).delete();
+            if (uri.startsWith("content://")) return getContext().getContentResolver().delete(Uri.parse(uri), null, null) > 0;
+            if (uri.startsWith("file://")) {
+                File f = new File(Uri.parse(uri).getPath());
+                return f.delete() || !f.exists();
+            }
         } catch (Exception ignored) { }
+        return false;
     }
 
     /** Fingerprint / face check for opening the vault. */

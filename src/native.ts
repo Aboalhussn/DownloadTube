@@ -142,7 +142,7 @@ const mock: DownloaderPlugin = {
   async pause({ id }) { const it = mockItems.find((x) => x.id === id); if (it) { it.status = 'paused'; emit('changed', { ...it }); } },
   async resume({ id }) { const it = mockItems.find((x) => x.id === id); if (it) { it.status = 'running'; emit('changed', { ...it }); mockTicks.get(id)?.(); } },
   async cancel({ id }) { const i = mockItems.findIndex((x) => x.id === id); if (i >= 0) { const it = mockItems[i]; mockItems.splice(i, 1); emit('changed', { ...it, status: 'failed', error: 'canceled' }); } },
-  async remove({ id }) { const i = mockItems.findIndex((x) => x.id === id); if (i >= 0) mockItems.splice(i, 1); },
+  async remove({ id }) { const i = mockItems.findIndex((x) => x.id === id); if (i >= 0) { const [it] = mockItems.splice(i, 1); emit('changed', { ...it, status: 'failed', error: 'canceled' }); } },
   async list() { return { items: mockItems.map((x) => ({ ...x })) }; },
   async share() {},
   async openInGallery() {},

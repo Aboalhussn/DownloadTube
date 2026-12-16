@@ -116,6 +116,11 @@ public final class Store {
             if (o != null) items.remove(o);
         }
         save();
+        try {
+            JSONObject gone = new JSONObject();
+            gone.put("id", id); gone.put("status", "failed"); gone.put("error", "canceled");
+            fire(gone);
+        } catch (JSONException ignored) { }
     }
 
     public synchronized int activeCount() {

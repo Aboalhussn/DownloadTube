@@ -147,7 +147,7 @@ export default function Player({ item, onClose }: { item: DownloadItem; onClose:
   const len = item.start != null && item.end != null ? `${t.clip} ${t.from} ${fmtTime(item.start)} ${t.to} ${fmtTime(item.end)}` : '';
 
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 40, background: 'var(--page)', overflowY: 'auto', paddingTop: 'env(safe-area-inset-top, 0px)' }}>
+    <div style={{ position: 'fixed', inset: 0, zIndex: 50, background: 'var(--page)', overflowY: 'auto', paddingTop: 'env(safe-area-inset-top, 0px)' }}>
       <header style={{ height: 52, padding: '0 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <button onClick={onClose} style={{ height: 44, display: 'flex', alignItems: 'center', gap: 2, color: 'var(--tint)', fontSize: 17 }}>
           <span className="dir-icon"><Icon name="chevStart" size={24} sw={2.6} /></span>{t.completed}
@@ -189,7 +189,7 @@ export default function Player({ item, onClose }: { item: DownloadItem; onClose:
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to bottom, rgba(0,0,0,.55), rgba(0,0,0,0) 28%, rgba(0,0,0,0) 65%, rgba(0,0,0,.65))', pointerEvents: 'none' }} />
             <div style={{ position: 'absolute', top: landscape ? 12 : 'calc(env(safe-area-inset-top, 0px) + 10px)', left: landscape ? 48 : 12, right: landscape ? 48 : 12, display: 'flex', alignItems: 'center', gap: 8 }}>
               <button className="glass-btn" aria-label={t.exitFullscreen} onClick={(e) => { e.stopPropagation(); setFs(false); setPanel(false); }}><span><Icon name="shrink" size={18} color="#fff" sw={2.2} /></span></button>
-              <span style={{ flex: 1, fontSize: 16, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.title}</span>
+              <span dir="auto" style={{ flex: 1, fontSize: 16, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.title}</span>
               <button className="glass-btn" aria-label={t.rotate} onClick={(e) => { e.stopPropagation(); setLandscape(!landscape); poke(); }}><span><Icon name="rotate" size={20} color="#fff" /></span></button>
             </div>
             <div style={{ position: 'absolute', top: landscape ? '50%' : '42%', left: '50%', transform: 'translate(-50%, -50%)' }} onClick={(e) => e.stopPropagation()}>
@@ -210,7 +210,7 @@ export default function Player({ item, onClose }: { item: DownloadItem; onClose:
           <div className="pad" style={{ paddingTop: 16 }}>{scrub}</div>
           <div style={{ marginTop: 10 }}>{transport(72, 'var(--text)', 'var(--text)')}</div>
           <section className="pad" style={{ marginTop: 28, display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 800, lineHeight: 1.35 }}>{item.title}</h1>
+            <h1 dir="auto" style={{ margin: 0, fontSize: 20, fontWeight: 800, lineHeight: 1.35 }}>{item.title}</h1>
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>{sourceName(item.extractor, s.lang)}{len ? ` · ${len}` : ''} · <span className="n">{fmtMB(item.totalBytes)}</span></p>
           </section>
           <div className="pad" style={{ marginTop: 20, display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>

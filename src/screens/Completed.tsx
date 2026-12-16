@@ -43,7 +43,7 @@ export function ItemRow({ it, onOpen, onLong, trailing }: { it: DownloadItem; on
           {len > 0 && <span className="n" style={{ position: 'absolute', bottom: 3, left: 3, padding: '0 4px', borderRadius: 4, background: 'rgba(0,0,0,.6)', color: '#fff', fontSize: 10, fontWeight: 600 }}>{fmtTime(len)}</span>}
         </span>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 17, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{it.title}</div>
+          <div dir="auto" style={{ fontSize: 17, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{it.title}</div>
           <div className="muted" style={{ fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {dateLabel(it.createdAt, s.lang, t.today, t.yesterday)} · {sourceName(it.extractor, s.lang)}{it.start != null ? ` · ${t.clip}` : ''} · <span className="n">{q} · {fmtMB(it.totalBytes)}</span>
           </div>
@@ -146,11 +146,11 @@ export default function Completed({ items, openVault }: { items: DownloadItem[];
         <ActionSheet
           cancel={t.cancel}
           onClose={() => setAct(null)}
-          header={<div style={{ fontSize: 17, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{act.title}</div>}
+          header={<div dir="auto" style={{ fontSize: 17, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{act.title}</div>}
           actions={[
             { label: t.play2, icon: <Icon name="play" size={18} color="var(--tint-ink)" />, onClick: () => openPlayer(act.id) },
             { label: t.share, icon: <Icon name="share" size={20} color="var(--tint-ink)" />, onClick: () => Downloader.share({ id: act.id }) },
-            ...(s.vaultOn ? [{ label: t.moveToVault, note: t.hiddenFromGallery, icon: <Icon name="lock" size={20} color="var(--accent-ink)" />, onClick: () => Downloader.vault({ id: act.id, in: true }).catch((e) => toast(String(e?.message || e))) }] : []),
+            ...(s.vaultOn ? [{ label: t.moveToVault, note: t.hiddenFromGallery, icon: <Icon name="lock" size={20} color="var(--accent-ink)" />, onClick: () => Downloader.vault({ id: act.id, in: true }).catch((e) => toast(String(e?.message || e).includes('VAULT_GALLERY') ? t.vaultGalleryErr : String(e?.message || e))) }] : []),
             { label: t.delete, danger: true, icon: <Icon name="trash" size={20} />, onClick: () => setDel(act) },
           ]}
         />

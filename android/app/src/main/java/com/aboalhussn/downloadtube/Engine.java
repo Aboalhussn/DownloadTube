@@ -44,7 +44,7 @@ public final class Engine {
     /** Unpacks Python, yt-dlp and ffmpeg on first run. Safe to call many times. */
     public static void init(Context ctx) {
         synchronized (LOCK) {
-            if (ready) return;
+            if (ready) { maybeAutoUpdate(ctx.getApplicationContext()); return; }
             try {
                 YoutubeDL.getInstance().init(ctx.getApplicationContext());
                 FFmpeg.getInstance().init(ctx.getApplicationContext());

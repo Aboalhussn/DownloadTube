@@ -44,7 +44,6 @@ function DownloadSection({ items }: { items: DownloadItem[] }) {
   const [busy, setBusy] = useState(false);
   const [list, setList] = useState(false);
 
-  useEffect(() => { Downloader.setBubble({ enabled: s.bubble }).catch(() => {}); }, [s.bubble]);
 
   const toggleBubble = async () => {
     if (busy) return;
@@ -56,6 +55,7 @@ function DownloadSection({ items }: { items: DownloadItem[] }) {
         if (!p.overlay && !(await Downloader.requestOverlay()).overlay) { toast(t.overlayNeeded); return; }
       }
       set({ bubble: want });
+      Downloader.setBubble({ enabled: want }).catch(() => {});
     } finally { setBusy(false); }
   };
 
@@ -88,7 +88,7 @@ function DownloadSection({ items }: { items: DownloadItem[] }) {
                 <span className="muted" style={{ fontSize: 13 }}>{t.runningNow} · <span className="n">{running.length}</span></span>
                 <span className="n" style={{ fontSize: 13, color: first.status === 'failed' ? 'var(--bad)' : 'var(--tint-ink)' }}>{first.status === 'failed' ? t.failed : `${Math.round(first.progress)}%`}</span>
               </div>
-              <div style={{ fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{first.title}</div>
+              <div dir="auto" style={{ fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{first.title}</div>
               <div className={'bar' + (first.status === 'paused' ? ' paused' : '')} style={{ height: 4 }}><div style={{ width: first.progress + '%' }} /></div>
             </div>
             <span className="dir-icon" style={{ color: 'var(--faint)' }}><Icon name="chevEnd" size={16} /></span>
@@ -100,7 +100,7 @@ function DownloadSection({ items }: { items: DownloadItem[] }) {
             </span>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div className="muted" style={{ fontSize: 13 }}>{t.lastDownload}</div>
-              <div style={{ fontSize: 17, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{last.title}</div>
+              <div dir="auto" style={{ fontSize: 17, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{last.title}</div>
             </div>
             <span className="dir-icon" style={{ color: 'var(--faint)' }}><Icon name="chevEnd" size={18} /></span>
           </button>
@@ -134,7 +134,7 @@ function RunningSheet({ items, onClose }: { items: DownloadItem[]; onClose: () =
                 return (
                   <div key={it.id} style={{ position: 'relative', padding: '10px 12px', display: 'flex', gap: 10, alignItems: 'center' }}>
                     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 }}>
-                      <div style={{ fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{it.title}</div>
+                      <div dir="auto" style={{ fontSize: 16, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{it.title}</div>
                       {!failed && <div className={'bar' + (paused ? ' paused' : '')}><div style={{ width: it.progress + '%' }} /></div>}
                       <div className="muted" style={{ fontSize: 12 }}>
                         {failed ? <span style={{ color: 'var(--bad)' }}>{t.failed}{it.error ? ` · ${it.error.slice(0, 80)}` : ''}</span>
@@ -190,7 +190,7 @@ function SearchBox({ placeholder, onSearch }: { placeholder: string; onSearch: (
       <label className="field" style={{ height: 44, borderRadius: 12, paddingInlineEnd: 12 }}>
         <Icon name="search" size={18} color="var(--muted)" />
         <span className="sr">{placeholder}</span>
-        <input type="search" enterKeyHint="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={placeholder} style={{ direction: 'rtl', textAlign: 'start', fontFamily: 'inherit', fontSize: 16 }} />
+        <input type="search" enterKeyHint="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={placeholder} dir="auto" style={{ textAlign: 'start', fontFamily: 'inherit', fontSize: 16 }} />
       </label>
     </form>
   );
@@ -225,7 +225,7 @@ function VideoCard({ it, lang }: { it: FeedItem; lang: 'ar' | 'en' }) {
       </button>
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.35, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{it.title}</div>
+          <div dir="auto" style={{ fontSize: 16, fontWeight: 700, lineHeight: 1.35, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{it.title}</div>
           <div className="muted" style={{ fontSize: 13 }}>{it.channel}{it.views ? ` · ${fmtViews(it.views, lang, t.views)}` : ''}</div>
         </div>
         <button className="icon-btn" aria-label={t.download} onClick={() => openSheet(it.url)}><span style={{ width: 36, height: 36, borderRadius: 18, background: 'var(--tint-bg)', color: 'var(--tint-ink)' }}><Icon name="down" size={18} sw={2.4} /></span></button>
@@ -312,7 +312,7 @@ function MusicSection({ signedIn }: { signedIn: boolean }) {
                   {it.thumbnail ? <img src={it.thumbnail} alt="" loading="lazy" /> : <Icon name="music" size={18} />}
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 16, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{it.title}</div>
+                  <div dir="auto" style={{ fontSize: 16, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{it.title}</div>
                   <div className="muted" style={{ fontSize: 13 }}>{it.channel}{it.duration ? <> · <span className="n">{fmtTime(it.duration)}</span></> : null}</div>
                 </div>
                 <button aria-label={`${t.download} MP3`} onClick={() => mp3(it)} style={{ flex: 'none', height: 44, display: 'flex', alignItems: 'center' }}>

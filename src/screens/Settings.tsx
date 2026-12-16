@@ -3,6 +3,7 @@ import { useApp } from '../store';
 import { Downloader } from '../native';
 import { Icon } from '../icons';
 import { Confirm } from '../components';
+import { App as CapApp } from '@capacitor/app';
 import { PinPad } from './Vault';
 import type { Site } from '../native';
 
@@ -47,6 +48,7 @@ function Picker<T extends string | number>({ title, options, value, onPick, onCl
 export default function Settings() {
   const { t, s, set, toast } = useApp();
   const [engine, setEngine] = useState('');
+  const [appVer, setAppVer] = useState('1.0');
   const [updating, setUpdating] = useState(false);
   const [acc, setAcc] = useState<{ youtube: boolean; instagram: boolean }>({ youtube: false, instagram: false });
   const [askOut, setAskOut] = useState<Site | null>(null);
@@ -55,6 +57,7 @@ export default function Settings() {
 
   useEffect(() => {
     Downloader.engineVersion().then((r) => setEngine(r.version)).catch(() => {});
+    CapApp.getInfo().then((i) => setAppVer(i.version)).catch(() => {});
     const load = () => Downloader.accountStatus().then((r) => setAcc(r)).catch(() => {});
     load();
     window.addEventListener('dt-accounts', load);
@@ -78,6 +81,7 @@ export default function Settings() {
       if (!p.overlay && !(await Downloader.requestOverlay()).overlay) { toast(t.overlayNeeded); return; }
     }
     set({ bubble: want });
+    Downloader.setBubble({ enabled: want }).catch(() => {});
   };
 
   const accTap = async (site: Site) => {
@@ -91,6 +95,12 @@ export default function Settings() {
     setAcc((o) => ({ ...o, [site]: false }));
     setAskOut(null);
     window.dispatchEvent(new Event('dt-accounts'));
+  };
+  const emptyVault = async () => {
+    const r = await Downloader.list().catch(() => ({ items: [] as { id: string; vault?: boolean }[] }));
+    let ok = true;
+    for (const it of r.items) if (it.vault) await Downloader.vault({ id: it.id, in: false }).catch(() => { ok = false; });
+    return ok;
   };
   const vaultToggle = () => { if (s.vaultOn) setPin('unlock-off'); else setPin('set'); };
   const bioToggle = async () => {
@@ -147,7 +157,7 @@ export default function Settings() {
           <div className="group">
             <Row icon="refresh" tint="#4d86ff" label={t.updateEngine} value={updating ? t.updating : <span className="n">{engine || '—'}</span>} onClick={update} />
           </div>
-          <p className="footnote"><span className="n">DownloadTube</span> · {t.version} <span className="n">1.0.0</span></p>
+          <p className="footnote"><span className="n">DownloadTube</span> · {t.version} <span className="n">{appVer}</span></p>
         </section>
       </div>
       {askOut && (
@@ -155,7 +165,7 @@ export default function Settings() {
           cancel={t.cancel} ok={t.yesSignOut} onCancel={() => setAskOut(null)} onOk={() => logout(askOut)} />
       )}
       {pin === 'set' && <PinPad mode="set" onDone={() => { setPin(null); toast(t.vaultReady); }} onCancel={() => setPin(null)} />}
-      {pin === 'unlock-off' && <PinPad mode="unlock" onDone={() => { set({ vaultOn: false, vaultBio: false }); setPin(null); }} onCancel={() => setPin(null)} />}
+      {pin === 'unlock-off' && <PinPad mode="unlock" onDone={async () => { setPin(null); const ok = await emptyVault(); if (ok) set({ vaultOn: false, vaultBio: false }); else toast(t.vaultGalleryErr); }} onCancel={() => setPin(null)} />}
       {pin === 'unlock-change' && <PinPad mode="unlock" onDone={() => setPin('set')} onCancel={() => setPin(null)} />}
       {pick === 'q' && <Picker cancel={t.cancel} title={t.defQuality} options={[1080, 720, 480, 360]} value={s.defHeight} onPick={(v) => set({ defHeight: v })} onClose={() => setPick(null)} fmt={(v) => <span className="n">{v}p</span>} />}
       {pick === 'a' && <Picker cancel={t.cancel} title={t.audioQuality} options={[320, 192, 128]} value={s.audioKbps} onPick={(v) => set({ audioKbps: v })} onClose={() => setPick(null)} fmt={(v) => <span className="n">{v}k</span>} />}

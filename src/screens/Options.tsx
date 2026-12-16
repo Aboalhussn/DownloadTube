@@ -198,14 +198,14 @@ function TrimRange({ dur, value, onChange }: { dur: number; value: [number, numb
         <span className="knob" role="slider" tabIndex={0} aria-label={t.from} aria-valuemin={0} aria-valuemax={dur} aria-valuenow={Math.round(a)} aria-valuetext={fmtTime(a)} style={{ left: pct(a) + '%' }} onPointerDown={down(0)} onKeyDown={key(0)} />
         <span className="knob" role="slider" tabIndex={0} aria-label={t.to} aria-valuemin={0} aria-valuemax={dur} aria-valuenow={Math.round(b)} aria-valuetext={fmtTime(b)} style={{ left: pct(b) + '%' }} onPointerDown={down(1)} onKeyDown={key(1)} />
       </div>
-      <div dir="ltr" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        <label className="timebox" dir="rtl">{t.from}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <label className="timebox">{t.from}
           <input className="n" value={ea} inputMode="numeric" onChange={(e) => setEa(e.target.value)} onBlur={() => { const v = parseTime(ea); if (v !== null) onChange([Math.max(0, Math.min(v, b - 1)), b]); else setEa(fmtTime(a)); }} />
         </label>
-        <label className="timebox" dir="rtl">{t.to}
+        <label className="timebox">{t.to}
           <input className="n" value={eb} inputMode="numeric" onChange={(e) => setEb(e.target.value)} onBlur={() => { const v = parseTime(eb); if (v !== null) onChange([a, Math.min(dur, Math.max(v, a + 1))]); else setEb(fmtTime(b)); }} />
         </label>
-        <span dir="rtl" className="muted" style={{ fontSize: 13 }}>{t.length} <span className="n">{fmtTime(b - a)}</span></span>
+        <span className="muted" style={{ fontSize: 13 }}>{t.length} <span className="n">{fmtTime(b - a)}</span></span>
       </div>
     </>
   );

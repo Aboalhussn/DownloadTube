@@ -121,7 +121,7 @@ export default function App() {
       {tab === 'settings' && <SettingsScreen />}
       {vault === 'open' && <VaultList items={items} onClose={() => setVault(null)} />}
       {vault === 'pin' && <PinPad mode="unlock" onDone={() => setVault('open')} onCancel={() => setVault(null)} />}
-      {previewUrl && <Preview url={previewUrl} onClose={() => setPreviewUrl(null)} onStarted={() => { setPreviewUrl(null); setTab('home'); refresh(); toast(t.started); }} />}
+      {previewUrl && <Preview url={previewUrl} onClose={() => setPreviewUrl(null)} onStarted={() => { setPreviewUrl(null); setTab('home'); refresh(); }} />}
       {playerItem && <Player item={playerItem} onClose={() => setPlayerId(null)} />}
       {!playerItem && !previewUrl && !vault && (
         <nav className="tabbar" aria-label="Tabs">
@@ -133,7 +133,7 @@ export default function App() {
           ))}
         </nav>
       )}
-      {sheet && <DownloadSheet initialUrl={sheet.url} autoPaste={sheet.auto || s.autoPaste} onClose={() => setSheet(null)} onStarted={() => { setSheet(null); setTab('home'); refresh(); toast(t.started); }} />}
+      {sheet && <DownloadSheet initialUrl={sheet.url} autoPaste={sheet.auto || s.autoPaste} onClose={() => setSheet(null)} onStarted={() => { setSheet(null); setTab('home'); refresh(); }} />}
       {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
     </AppCtx.Provider>
   );

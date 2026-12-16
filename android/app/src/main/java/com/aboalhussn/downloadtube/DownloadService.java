@@ -123,7 +123,7 @@ public class DownloadService extends Service {
         YoutubeDL.getInstance().destroyProcessById(id);
         Future<?> f = jobs.get(id);
         if (f == null) finishStop(id, reason); // not running: apply immediately
-        else if (!f.isDone()) f.cancel(false);
+        else if (!f.isDone() && f.cancel(false)) { jobs.remove(id); finishStop(id, reason); stopIfIdle(); }
     }
 
     private void finishStop(String id, String reason) {
