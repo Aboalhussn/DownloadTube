@@ -38,7 +38,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug assembleDebugAndroidTest assembleRelease --stacktrace
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease --stacktrace
           ls -la app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug
 
       - name: Enable KVM
