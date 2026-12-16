@@ -264,11 +264,20 @@ public class DownloadE2ETest {
     public void l_recentYoutubeTrim() { recentCase("l. Recent YouTube trim 30-45 s @720p (auto-updated engine)", 720, 30L, 45L); }
 
     static String recentUrl;
+    static final String RECENT = "https://www.youtube.com/watch?v=MdibV7KowEs";
 
     /** A recent upload like the one that failed on the owner's phone (football highlights), found via YouTube search. */
     static String recentYoutube() {
         if (recentUrl != null) return recentUrl;
-        for (String q : new String[]{"ytsearchdate8:Carabao Cup quarter final highlights", "ytsearchdate8:football highlights"}) {
+        // A Carabao Cup highlights upload from this week (found by search on 2026-12-16), then a live search.
+        try {
+            Engine.info(ctx, RECENT);
+            recentUrl = RECENT;
+            return recentUrl;
+        } catch (Throwable t) {
+            Log.w(TAG, "fixed recent video failed: " + short1(t));
+        }
+        for (String q : new String[]{"ytsearch8:Carabao Cup quarter final extended highlights", "ytsearch8:football highlights"}) {
             try {
                 JSONObject r = Engine.info(ctx, q);
                 JSONArray es = r.optJSONArray("entries");
@@ -323,7 +332,12 @@ public class DownloadE2ETest {
             Set<String> before = new HashSet<>();
             for (JSONObject o : Store.get(ctx).all()) before.add(o.optString("id"));
 
-            UiObject2 later = find(dev, 20_000, "بعدين", "Later");
+            UiObject2 later = null;
+            for (int i = 0; i < 4 && later == null; i++) {
+                later = find(dev, i == 0 ? 8_000 : 2_000, "بعدين", "Later");
+                if (later == null && find(dev, 1_000, "تنزيل فديو", "Download video") != null) break; // already onboarded
+                if (later == null) dev.swipe(dev.getDisplayWidth() / 2, dev.getDisplayHeight() * 3 / 4, dev.getDisplayWidth() / 2, dev.getDisplayHeight() / 4, 20);
+            }
             if (later != null) { later.click(); dev.waitForIdle(); }
             UiObject2 hero = find(dev, 20_000, "تنزيل فديو", "Download video");
             assertNotNull("big download circle not found. Screen: " + dump(dev), hero);
