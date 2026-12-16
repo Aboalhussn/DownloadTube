@@ -2,6 +2,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '../store';
 import { Downloader } from '../native';
 import { Icon } from '../icons';
+import { Confirm } from '../components';
+import { PinPad } from './Vault';
+import type { Site } from '../native';
 
 function Row({ icon, tint, label, value, onClick, sw, onToggle }: { icon: string; tint: string; label: string; value?: ReactNode; onClick?: () => void; sw?: boolean; onToggle?: () => void }) {
   const inner = (
@@ -45,12 +48,17 @@ export default function Settings() {
   const { t, s, set, toast } = useApp();
   const [engine, setEngine] = useState('');
   const [updating, setUpdating] = useState(false);
-  const [insta, setInsta] = useState(false);
+  const [acc, setAcc] = useState<{ youtube: boolean; instagram: boolean }>({ youtube: false, instagram: false });
+  const [askOut, setAskOut] = useState<Site | null>(null);
+  const [pin, setPin] = useState<'set' | 'unlock-off' | 'unlock-change' | null>(null);
   const [pick, setPick] = useState<'q' | 'a' | 'l' | null>(null);
 
   useEffect(() => {
     Downloader.engineVersion().then((r) => setEngine(r.version)).catch(() => {});
-    Downloader.instagramStatus().then((r) => setInsta(r.loggedIn)).catch(() => {});
+    const load = () => Downloader.accountStatus().then((r) => setAcc(r)).catch(() => {});
+    load();
+    window.addEventListener('dt-accounts', load);
+    return () => window.removeEventListener('dt-accounts', load);
   }, []);
 
   const update = async () => {
@@ -72,9 +80,23 @@ export default function Settings() {
     set({ bubble: want });
   };
 
-  const instaTap = async () => {
-    if (insta) { await Downloader.instagramLogout(); setInsta(false); }
-    else { const r = await Downloader.instagramLogin(); setInsta(r.loggedIn); }
+  const accTap = async (site: Site) => {
+    if (acc[site]) { setAskOut(site); return; }
+    const r = await Downloader.accountLogin({ site }).catch(() => ({ loggedIn: false }));
+    setAcc((o) => ({ ...o, [site]: r.loggedIn }));
+    if (r.loggedIn) window.dispatchEvent(new Event('dt-accounts'));
+  };
+  const logout = async (site: Site) => {
+    await Downloader.accountLogout({ site }).catch(() => {});
+    setAcc((o) => ({ ...o, [site]: false }));
+    setAskOut(null);
+    window.dispatchEvent(new Event('dt-accounts'));
+  };
+  const vaultToggle = () => { if (s.vaultOn) setPin('unlock-off'); else setPin('set'); };
+  const bioToggle = async () => {
+    if (s.vaultBio) { set({ vaultBio: false }); return; }
+    const r = await Downloader.biometric({ title: t.fingerprint, cancel: t.cancel }).catch(() => ({ ok: false }));
+    if (r.ok) set({ vaultBio: true }); else toast(t.bioUnavailable);
   };
 
   return (
@@ -99,9 +121,19 @@ export default function Settings() {
         <section>
           <h2 className="section-h" style={{ margin: '0 14px 6px' }}>{t.accounts}</h2>
           <div className="group">
-            <Row icon="user" tint="#d6336c" label={t.instagram} value={insta ? `${t.logged} · ${t.logout}` : t.notLogged} onClick={instaTap} />
+            <Row icon="film" tint="#e5352b" label={t.youtube} value={acc.youtube ? `${t.logged} · ${t.logout}` : t.notLogged} onClick={() => accTap('youtube')} />
+            <Row icon="user" tint="#d6336c" label={t.instagram} value={acc.instagram ? `${t.logged} · ${t.logout}` : t.notLogged} onClick={() => accTap('instagram')} />
           </div>
-          <p className="footnote">{t.instaNote}</p>
+          <p className="footnote">{t.accountsNote}</p>
+        </section>
+        <section>
+          <h2 className="section-h" style={{ margin: '0 14px 6px' }}>{t.vault}</h2>
+          <div className="group">
+            <Row icon="lock" tint="#ff8a3d" label={t.vaultOn} sw={s.vaultOn} onToggle={vaultToggle} />
+            {s.vaultOn && <Row icon="key" tint="#7b61ff" label={t.changePin} onClick={() => setPin('unlock-change')} />}
+            {s.vaultOn && <Row icon="finger" tint="#22a06b" label={t.fingerprint} sw={s.vaultBio} onToggle={bioToggle} />}
+          </div>
+          <p className="footnote">{t.vaultNote}</p>
         </section>
         <section>
           <h2 className="section-h" style={{ margin: '0 14px 6px' }}>{t.appearance}</h2>
@@ -118,6 +150,13 @@ export default function Settings() {
           <p className="footnote"><span className="n">DownloadTube</span> · {t.version} <span className="n">1.0.0</span></p>
         </section>
       </div>
+      {askOut && (
+        <Confirm title={askOut === 'youtube' ? t.signOutYTT : t.signOutIGT} message={askOut === 'youtube' ? t.signOutYTM : t.signOutIGM}
+          cancel={t.cancel} ok={t.yesSignOut} onCancel={() => setAskOut(null)} onOk={() => logout(askOut)} />
+      )}
+      {pin === 'set' && <PinPad mode="set" onDone={() => { setPin(null); toast(t.vaultReady); }} onCancel={() => setPin(null)} />}
+      {pin === 'unlock-off' && <PinPad mode="unlock" onDone={() => { set({ vaultOn: false, vaultBio: false }); setPin(null); }} onCancel={() => setPin(null)} />}
+      {pin === 'unlock-change' && <PinPad mode="unlock" onDone={() => setPin('set')} onCancel={() => setPin(null)} />}
       {pick === 'q' && <Picker cancel={t.cancel} title={t.defQuality} options={[1080, 720, 480, 360]} value={s.defHeight} onPick={(v) => set({ defHeight: v })} onClose={() => setPick(null)} fmt={(v) => <span className="n">{v}p</span>} />}
       {pick === 'a' && <Picker cancel={t.cancel} title={t.audioQuality} options={[320, 192, 128]} value={s.audioKbps} onPick={(v) => set({ audioKbps: v })} onClose={() => setPick(null)} fmt={(v) => <span className="n">{v}k</span>} />}
       {pick === 'l' && <Picker cancel={t.cancel} title={t.language} options={['ar', 'en'] as ('ar' | 'en')[]} value={s.lang} onPick={(v) => set({ lang: v })} onClose={() => setPick(null)} fmt={(v) => (v === 'ar' ? 'العربية' : 'English')} />}

@@ -31,6 +31,13 @@ const P: Record<string, ReactNode> = {
   rotate: <><rect x="4" y="7" width="16" height="10" rx="2" /><path d="M8 3h5a5 5 0 0 1 5 4" /><path d="m16 5 2 2 2-2" /></>,
   sliders: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
   alert: <><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16h.01" /></>,
+  search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>,
+  sort: <><path d="M7 4v16" /><path d="m3 8 4-4 4 4" /><path d="M17 20V4" /><path d="m13 16 4 4 4-4" /></>,
+  lock: <><rect x="5" y="11" width="14" height="10" rx="2.5" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>,
+  unlock: <><rect x="5" y="11" width="14" height="10" rx="2.5" /><path d="M8 11V8a4 4 0 0 1 7.5-1.9" /></>,
+  finger: <><path d="M12 11v4" /><path d="M8.5 7.5A5 5 0 0 1 17 11v2" /><path d="M7 11a5 5 0 0 1 .3-1.7" /><path d="M7 14v1a5 5 0 0 0 1.5 3.5" /><path d="M10 11a2 2 0 0 1 4 0v3a6 6 0 0 1-1 3.3" /><path d="M4.5 8.5A9 9 0 0 1 20 8" /></>,
+  key: <><circle cx="8" cy="15" r="4" /><path d="m10.8 12.2 8.2-8.2" /><path d="m16 7 3 3" /><path d="m14 9 2 2" /></>,
+  done: <><circle cx="12" cy="12" r="9" /><path d="m8 12.5 2.8 2.8L16.5 9.5" /></>,
   list: <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />,
 };
 

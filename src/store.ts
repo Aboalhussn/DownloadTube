@@ -9,10 +9,13 @@ export interface Settings {
   autoPaste: boolean;
   bubble: boolean;
   onboarded: boolean;
+  vaultOn: boolean;
+  vaultPin: string; // sha-256 of the code
+  vaultBio: boolean;
 }
 
 const KEY = 'dt.settings.v1';
-export const defaults: Settings = { lang: 'ar', dark: true, defHeight: 720, audioKbps: 192, autoPaste: true, bubble: true, onboarded: false };
+export const defaults: Settings = { lang: 'ar', dark: true, defHeight: 720, audioKbps: 192, autoPaste: true, bubble: true, onboarded: false, vaultOn: false, vaultPin: '', vaultBio: false };
 
 export function loadSettings(): Settings {
   try { return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return { ...defaults }; }
@@ -28,7 +31,8 @@ export interface Ctx {
   toast: (msg: string) => void;
   openSheet: (url?: string, auto?: boolean) => void;
   openPlayer: (id: string) => void;
-  go: (tab: 'home' | 'downloads' | 'settings') => void;
+  openPreview: (url: string) => void;
+  go: (tab: 'home' | 'completed' | 'settings') => void;
 }
 
 export const AppCtx = createContext<Ctx>({} as Ctx);

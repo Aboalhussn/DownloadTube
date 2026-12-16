@@ -44,6 +44,35 @@ export default function Player({ item, onClose }: { item: DownloadItem; onClose:
     hideTimer.current = window.setTimeout(() => { if (!panel) setChrome(false); }, 3500);
   };
   const toggle = () => { const el = v.current; if (!el) return; if (el.paused) el.play().catch(() => {}); else el.pause(); poke(); };
+  // taps on the picture: one tap shows/hides the controls (fullscreen) or plays/pauses (inline);
+  // two quick taps on the right jump +5 s, on the left -5 s.
+  const lastTap = useRef<{ t: number; side: 'L' | 'R' } | null>(null);
+  const tapTimer = useRef<number>(0);
+  const [ripple, setRipple] = useState<{ side: 'L' | 'R'; n: number } | null>(null);
+  const rippleTimer = useRef<number>(0);
+  const onTap = (e: React.MouseEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const side: 'L' | 'R' = e.clientX - r.left < r.width / 2 ? 'L' : 'R';
+    const now = Date.now();
+    const prev = lastTap.current;
+    if (prev && now - prev.t < 300 && prev.side === side) {
+      window.clearTimeout(tapTimer.current);
+      lastTap.current = { t: now, side };
+      const el = v.current;
+      if (el) el.currentTime = Math.max(0, Math.min(el.duration || 0, el.currentTime + (side === 'R' ? 5 : -5)));
+      setRipple((o) => ({ side, n: o && o.side === side ? o.n + 5 : 5 }));
+      window.clearTimeout(rippleTimer.current);
+      rippleTimer.current = window.setTimeout(() => setRipple(null), 650);
+      return;
+    }
+    lastTap.current = { t: now, side };
+    window.clearTimeout(tapTimer.current);
+    tapTimer.current = window.setTimeout(() => {
+      lastTap.current = null;
+      if (fs) { if (panel) setPanel(false); else { setChrome((c) => !c); window.clearTimeout(hideTimer.current); } }
+      else toggle();
+    }, 300);
+  };
   const skip = (d: number) => { const el = v.current; if (el) el.currentTime = Math.max(0, Math.min(el.duration || 0, el.currentTime + d)); poke(); };
   const enterFs = () => {
     const el = v.current;
@@ -121,12 +150,20 @@ export default function Player({ item, onClose }: { item: DownloadItem; onClose:
     <div style={{ position: 'fixed', inset: 0, zIndex: 40, background: 'var(--page)', overflowY: 'auto', paddingTop: 'env(safe-area-inset-top, 0px)' }}>
       <header style={{ height: 52, padding: '0 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <button onClick={onClose} style={{ height: 44, display: 'flex', alignItems: 'center', gap: 2, color: 'var(--tint)', fontSize: 17 }}>
-          <span className="dir-icon"><Icon name="chevStart" size={24} sw={2.6} /></span>{t.back}
+          <span className="dir-icon"><Icon name="chevStart" size={24} sw={2.6} /></span>{t.completed}
         </button>
         <button className="icon-btn" aria-label={t.share} onClick={() => Downloader.share({ id: item.id })}><Icon name="share" /></button>
       </header>
 
-      <div className={fs ? 'fs' : 'player-video'} style={fs ? undefined : { marginTop: 24 }} onClick={() => (fs ? (panel ? setPanel(false) : poke()) : undefined)}>
+      <div className={fs ? 'fs' : 'player-video'} style={fs ? undefined : { marginTop: 24 }} onClick={onTap}>
+        {ripple && (
+          <div className="ripple" style={ripple.side === 'R' ? { right: '-20%' } : { left: '-20%' }}>
+            <div dir="ltr" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, color: '#fff', [ripple.side === 'R' ? 'marginRight' : 'marginLeft']: '30%' }}>
+              <Icon name={ripple.side === 'R' ? 'ffwd' : 'rewind'} size={26} color="#fff" />
+              <span style={{ fontSize: 14, fontWeight: 700 }}>{ripple.side === 'R' ? '+' : '-'}{ripple.n} {s.lang === 'ar' ? 'ثواني' : 's'}</span>
+            </div>
+          </div>
+        )}
         {audio && !fs && (
           <div aria-hidden="true" style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'radial-gradient(circle at 50% 45%, #3a2a1d, #0a0f22 70%)', color: '#ffb37f' }}><Icon name="music" size={56} /></div>
         )}
@@ -135,7 +172,6 @@ export default function Player({ item, onClose }: { item: DownloadItem; onClose:
           style={audio && !fs ? { opacity: 0 } : undefined}
           onPlay={() => { setPlaying(true); poke(); }} onPause={() => setPlaying(false)}
           onTimeUpdate={(e) => setCur(e.currentTarget.currentTime)} onLoadedMetadata={(e) => setDur(e.currentTarget.duration || 0)}
-          onClick={(e) => { if (!fs) { e.stopPropagation(); toggle(); } }}
         />
         {!fs && (
           <div style={{ position: 'absolute', bottom: 6, right: 6, display: 'flex', alignItems: 'center' }} dir="ltr">

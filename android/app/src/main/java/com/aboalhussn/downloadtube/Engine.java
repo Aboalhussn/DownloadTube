@@ -188,10 +188,85 @@ public final class Engine {
     public static String initError() { return initError; }
 
     static File cookiesFile(Context ctx) { return new File(ctx.getFilesDir(), "cookies/instagram.txt"); }
+    static File youtubeCookies(Context ctx) { return new File(ctx.getFilesDir(), "cookies/youtube.txt"); }
 
     private static void addCookies(Context ctx, YoutubeDLRequest req, String url) {
         File c = cookiesFile(ctx);
         if (c.exists() && url.toLowerCase(Locale.ROOT).contains("instagram.")) req.addOption("--cookies", c.getAbsolutePath());
+    }
+
+    /**
+     * Lists videos for the Home screen: the user's YouTube recommendations, subscriptions, watch later,
+     * liked music (with the YouTube sign-in cookies), or a YouTube / YouTube Music search.
+     */
+    public static JSONObject feed(Context ctx, String kind, String query) throws Exception {
+        init(ctx);
+        if (!ready) throw new Exception("engine not ready: " + initError);
+        awaitUpdate();
+        String q = query == null ? "" : query.trim();
+        String target;
+        boolean needLogin = false;
+        switch (kind) {
+            case "rec": target = ":ytrec"; needLogin = true; break;
+            case "subs": target = ":ytsubs"; needLogin = true; break;
+            case "wl": target = ":ytwatchlater"; needLogin = true; break;
+            case "liked": target = "https://music.youtube.com/playlist?list=LM"; needLogin = true; break;
+            case "music": target = "https://music.youtube.com/search?q=" + java.net.URLEncoder.encode(q.isEmpty() ? "اغاني عراقية" : q, "UTF-8") + "#songs"; break;
+            default: target = "ytsearch25:" + (q.isEmpty() ? "ترند" : q);
+        }
+        File yc = youtubeCookies(ctx);
+        if (needLogin && !yc.exists()) throw new Exception("LOGIN_REQUIRED");
+        YoutubeDLRequest req = new YoutubeDLRequest(target);
+        req.addOption("-J");
+        req.addOption("--flat-playlist");
+        req.addOption("--playlist-end", "30");
+        req.addOption("--no-warnings");
+        if (yc.exists()) req.addOption("--cookies", yc.getAbsolutePath());
+        YoutubeDLResponse res = YoutubeDL.getInstance().execute(req, null, null);
+        JSONObject j = new JSONObject(res.getOut());
+        JSONArray es = j.optJSONArray("entries");
+        JSONArray out = new JSONArray();
+        for (int i = 0; es != null && i < es.length(); i++) {
+            JSONObject e = es.optJSONObject(i);
+            if (e == null) continue;
+            String id = e.optString("id");
+            String url = firstNonEmpty(e.optString("url"), e.optString("webpage_url"));
+            if (!url.startsWith("http") && !id.isEmpty()) url = "https://www.youtube.com/watch?v=" + id;
+            if (url.isEmpty()) continue;
+            JSONObject x = new JSONObject();
+            x.put("id", id);
+            x.put("url", url);
+            x.put("title", firstNonEmpty(e.optString("title"), id));
+            x.put("channel", firstNonEmpty(e.optString("channel"), e.optString("uploader"), e.optString("artist")));
+            x.put("duration", e.optDouble("duration", 0));
+            x.put("views", e.optLong("view_count", 0));
+            String th = bestThumb(e);
+            if (th.isEmpty() && !id.isEmpty() && url.contains("youtube")) th = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
+            x.put("thumbnail", th);
+            out.put(x);
+        }
+        JSONObject r = new JSONObject();
+        r.put("items", out);
+        return r;
+    }
+
+    /** A direct, playable stream (mp4 with sound, up to 720p) for watching before downloading. */
+    public static String streamUrl(Context ctx, String url) throws Exception {
+        init(ctx);
+        if (!ready) throw new Exception("engine not ready: " + initError);
+        awaitUpdate();
+        YoutubeDLRequest req = new YoutubeDLRequest(url);
+        req.addOption("-g");
+        req.addOption("--no-playlist");
+        req.addOption("--no-warnings");
+        req.addOption("-f", "b[ext=mp4][height<=720][vcodec!=none][acodec!=none]/b[height<=720][vcodec!=none][acodec!=none]/b");
+        addCookies(ctx, req, url);
+        YoutubeDLResponse res = YoutubeDL.getInstance().execute(req, null, null);
+        for (String line : res.getOut().split("\n")) {
+            String l = line.trim();
+            if (l.startsWith("http")) return l;
+        }
+        throw new Exception("no stream");
     }
 
     /** Runs `yt-dlp -J --flat-playlist` and turns the result into what the sheet needs. */
@@ -274,7 +349,7 @@ public final class Engine {
         return o;
     }
 
-    private static String bestThumb(JSONObject j) {
+    static String bestThumb(JSONObject j) {
         String t = j.optString("thumbnail", "");
         if (!t.isEmpty()) return t;
         JSONArray ts = j.optJSONArray("thumbnails");

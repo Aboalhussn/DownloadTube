@@ -46,7 +46,12 @@ export interface DownloadItem extends StartOptions {
   mime: string;
   error: string;
   createdAt: number;
+  vault?: boolean;
 }
+
+export type Site = 'instagram' | 'youtube';
+export type FeedKind = 'rec' | 'subs' | 'wl' | 'liked' | 'music' | 'search';
+export interface FeedItem { id: string; url: string; title: string; channel: string; duration: number; views: number; thumbnail: string }
 
 export interface Incoming { url: string; source: 'share' | 'bubble' | 'notification'; openId?: string }
 
@@ -67,9 +72,14 @@ interface DownloaderPlugin {
   requestNotifications(): Promise<{ notifications: boolean }>;
   engineVersion(): Promise<{ version: string; ready: boolean }>;
   updateEngine(): Promise<{ status: string; version: string }>;
-  instagramStatus(): Promise<{ loggedIn: boolean }>;
-  instagramLogin(): Promise<{ loggedIn: boolean }>;
-  instagramLogout(): Promise<void>;
+  bubbleState(): Promise<{ enabled: boolean }>;
+  accountStatus(): Promise<{ instagram: boolean; youtube: boolean }>;
+  accountLogin(o: { site: Site }): Promise<{ loggedIn: boolean }>;
+  accountLogout(o: { site: Site }): Promise<void>;
+  feed(o: { kind: FeedKind; query?: string }): Promise<{ items: FeedItem[] }>;
+  streamUrl(o: { url: string }): Promise<{ url: string }>;
+  vault(o: { id: string; in: boolean }): Promise<void>;
+  biometric(o: { title?: string; cancel?: string }): Promise<{ ok: boolean; available: boolean }>;
   addListener(ev: 'changed', fn: (i: DownloadItem) => void): Promise<PluginListenerHandle>;
   addListener(ev: 'incoming', fn: (i: Incoming) => void): Promise<PluginListenerHandle>;
   addListener(ev: 'bubbleClosed', fn: () => void): Promise<PluginListenerHandle>;
@@ -80,6 +90,7 @@ export const isNative = Capacitor.isNativePlatform();
 /* ---------- Browser mock: lets the UI run and be tested on a computer ---------- */
 const mockItems: DownloadItem[] = [];
 const mockTicks = new Map<string, () => void>();
+const mockAcc: Record<Site, boolean> = { instagram: false, youtube: false };
 const listeners: Record<string, ((x: any) => void)[]> = {};
 const emit = (ev: string, x: unknown) => (listeners[ev] || []).forEach((f) => f(x));
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -142,9 +153,22 @@ const mock: DownloaderPlugin = {
   async requestNotifications() { return { notifications: true }; },
   async engineVersion() { return { version: '2026.11.20', ready: true }; },
   async updateEngine() { await wait(800); return { status: 'ALREADY_UP_TO_DATE', version: '2026.11.20' }; },
-  async instagramStatus() { return { loggedIn: false }; },
-  async instagramLogin() { return { loggedIn: true }; },
-  async instagramLogout() {},
+  async bubbleState() { return { enabled: true }; },
+  async accountStatus() { return { instagram: mockAcc.instagram, youtube: mockAcc.youtube }; },
+  async accountLogin({ site }) { mockAcc[site] = true; return { loggedIn: true }; },
+  async accountLogout({ site }) { mockAcc[site] = false; },
+  async feed({ kind, query }) {
+    await wait(400);
+    if (['rec', 'subs', 'wl', 'liked'].includes(kind) && !mockAcc.youtube) throw new Error('LOGIN_REQUIRED');
+    const music = kind === 'music' || kind === 'liked';
+    const base = music
+      ? [['يا طيور الطايرة', 'سعدون جابر', 254], ['فوق النخل', 'ناظم الغزالي', 232], ['ردتك', 'رحمة رياض', 211], ['شط العرب', 'كاظم الساهر', 308]]
+      : [['ملخص مباراة الكأس كاملة', 'قناة الملاعب', 612], ['شلون تصمم تطبيق موبايل من الصفر', 'Design Lab', 1445], ['جولة بشارع المتنبي يوم الجمعة', 'بغداد اليوم', 527]];
+    return { items: base.map(([t, c, d], i) => ({ id: kind + i, url: 'https://www.youtube.com/watch?v=' + kind + i, title: (query ? query + ' · ' : '') + t, channel: String(c), duration: Number(d), views: 120000 * (i + 1), thumbnail: '' })) };
+  },
+  async streamUrl() { await wait(300); return { url: '' }; },
+  async vault({ id, in: inside }) { const it = mockItems.find((x) => x.id === id); if (it) { it.vault = inside; emit('changed', { ...it }); } },
+  async biometric() { return { ok: false, available: false }; },
   async addListener(ev: string, fn: (x: any) => void) {
     (listeners[ev] ||= []).push(fn);
     return { remove: async () => { listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn); } };

@@ -228,11 +228,18 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
         boolean on = Boolean.TRUE.equals(call.getBoolean("enabled", false));
         Context ctx = getContext();
         boolean can = Settings.canDrawOverlays(ctx);
-        if (on && can) { if (!BubbleService.isRunning()) BubbleService.start(ctx); }
-        else BubbleService.stop(ctx);
+        BubbleService.setEnabled(ctx, on && can);
         JSObject r = new JSObject();
         r.put("enabled", on && can);
         r.put("needsPermission", on && !can);
+        call.resolve(r);
+    }
+
+    /** The saved bubble choice (also turned off when the user drags the bubble onto the X). */
+    @PluginMethod
+    public void bubbleState(PluginCall call) {
+        JSObject r = new JSObject();
+        r.put("enabled", BubbleService.isEnabled(getContext()) && Settings.canDrawOverlays(getContext()));
         call.resolve(r);
     }
 
@@ -305,33 +312,160 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
         });
     }
 
-    // ---------------- instagram ----------------
+    // ---------------- accounts (instagram, youtube) ----------------
+
+    private static String site(PluginCall call) {
+        String s = call.getString("site", "instagram");
+        return "youtube".equals(s) ? "youtube" : "instagram";
+    }
 
     @PluginMethod
-    public void instagramStatus(PluginCall call) {
+    public void accountStatus(PluginCall call) {
         JSObject r = new JSObject();
-        r.put("loggedIn", Engine.cookiesFile(getContext()).exists());
+        r.put("instagram", Engine.cookiesFile(getContext()).exists());
+        r.put("youtube", Engine.youtubeCookies(getContext()).exists());
         call.resolve(r);
     }
 
     @PluginMethod
-    public void instagramLogin(PluginCall call) {
-        startActivityForResult(call, new Intent(getContext(), InstagramLoginActivity.class), "instaResult");
+    public void accountLogin(PluginCall call) {
+        startActivityForResult(call, LoginActivity.intent(getContext(), site(call)), "loginResult");
     }
 
     @ActivityCallback
-    private void instaResult(PluginCall call, ActivityResult result) {
+    private void loginResult(PluginCall call, ActivityResult result) {
         if (call == null) return;
         JSObject r = new JSObject();
-        r.put("loggedIn", result.getResultCode() == Activity.RESULT_OK && Engine.cookiesFile(getContext()).exists());
+        r.put("loggedIn", result.getResultCode() == Activity.RESULT_OK && LoginActivity.cookieFile(getContext(), site(call)).exists());
         call.resolve(r);
     }
 
     @PluginMethod
-    public void instagramLogout(PluginCall call) {
+    public void accountLogout(PluginCall call) {
+        String site = site(call);
         //noinspection ResultOfMethodCallIgnored
-        Engine.cookiesFile(getContext()).delete();
-        CookieManager.getInstance().removeAllCookies(null);
+        LoginActivity.cookieFile(getContext(), site).delete();
+        String[] hosts = "youtube".equals(site)
+                ? new String[]{"https://www.youtube.com", "https://m.youtube.com", "https://music.youtube.com", "https://accounts.google.com", "https://www.google.com"}
+                : new String[]{"https://www.instagram.com"};
+        CookieManager cm = CookieManager.getInstance();
+        for (String h : hosts) {
+            String c = cm.getCookie(h);
+            if (c == null) continue;
+            String host = Uri.parse(h).getHost();
+            for (String part : c.split(";")) {
+                int eq = part.indexOf('=');
+                if (eq <= 0) continue;
+                String name = part.substring(0, eq).trim();
+                String dead = name + "=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/";
+                cm.setCookie(h, dead);
+                cm.setCookie(h, dead + "; Domain=." + host.replaceFirst("^(www|m|accounts|music)\\.", ""));
+            }
+        }
+        cm.flush();
         call.resolve();
+    }
+
+    // ---------------- home feeds + preview ----------------
+
+    @PluginMethod
+    public void feed(PluginCall call) {
+        String kind = call.getString("kind", "search");
+        String q = call.getString("query", "");
+        bg.execute(() -> {
+            try { call.resolve(toJS(Engine.feed(getContext(), kind, q))); }
+            catch (Exception e) { call.reject(DownloadService.cleanError(String.valueOf(e.getMessage()))); }
+        });
+    }
+
+    @PluginMethod
+    public void streamUrl(PluginCall call) {
+        String url = call.getString("url", "");
+        bg.execute(() -> {
+            try {
+                JSObject r = new JSObject();
+                r.put("url", Engine.streamUrl(getContext(), url));
+                call.resolve(r);
+            } catch (Exception e) { call.reject(DownloadService.cleanError(String.valueOf(e.getMessage()))); }
+        });
+    }
+
+    // ---------------- vault ----------------
+
+    /** Moves a finished file out of the gallery into the app's private vault folder (or back). */
+    @PluginMethod
+    public void vault(PluginCall call) {
+        String id = call.getString("id", "");
+        boolean in = Boolean.TRUE.equals(call.getBoolean("in", true));
+        bg.execute(() -> {
+            try {
+                Store st = Store.get(getContext());
+                JSONObject it = st.find(id);
+                if (it == null) throw new Exception("not found");
+                boolean audio = "audio".equals(it.optString("kind"));
+                String uri = it.optString("fileUri");
+                if (in) {
+                    if (it.optBoolean("vault", false)) { call.resolve(); return; }
+                    String ext = audio ? "mp3" : (it.optString("mime").contains("webm") ? "webm" : "mp4");
+                    File dir = new File(getContext().getFilesDir(), "vault");
+                    //noinspection ResultOfMethodCallIgnored
+                    dir.mkdirs();
+                    File dst = new File(dir, id + "." + ext);
+                    try (java.io.InputStream is = open(uri); java.io.OutputStream os = new java.io.FileOutputStream(dst)) { Engine.copy(is, os); }
+                    deleteMedia(uri);
+                    st.update(id, Store.patch("vault", true, "fileUri", Uri.fromFile(dst).toString()), true);
+                } else {
+                    if (!it.optBoolean("vault", false)) { call.resolve(); return; }
+                    File src = new File(Uri.parse(uri).getPath());
+                    Engine.Saved saved = Engine.saveToGallery(getContext(), src, it.optString("title", "video"), audio);
+                    //noinspection ResultOfMethodCallIgnored
+                    src.delete();
+                    st.update(id, Store.patch("vault", false, "fileUri", saved.uri), true);
+                }
+                call.resolve();
+            } catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
+        });
+    }
+
+    private java.io.InputStream open(String uri) throws Exception {
+        if (uri.startsWith("content://")) return getContext().getContentResolver().openInputStream(Uri.parse(uri));
+        return new java.io.FileInputStream(new File(Uri.parse(uri).getPath()));
+    }
+
+    private void deleteMedia(String uri) {
+        try {
+            if (uri.startsWith("content://")) getContext().getContentResolver().delete(Uri.parse(uri), null, null);
+            else if (uri.startsWith("file://")) //noinspection ResultOfMethodCallIgnored
+                new File(Uri.parse(uri).getPath()).delete();
+        } catch (Exception ignored) { }
+    }
+
+    /** Fingerprint / face check for opening the vault. */
+    @PluginMethod
+    public void biometric(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            try {
+                androidx.biometric.BiometricManager bm = androidx.biometric.BiometricManager.from(getContext());
+                int can = bm.canAuthenticate(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK);
+                if (can != androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS) { JSObject r = new JSObject(); r.put("ok", false); r.put("available", false); call.resolve(r); return; }
+                androidx.biometric.BiometricPrompt p = new androidx.biometric.BiometricPrompt(
+                        (androidx.fragment.app.FragmentActivity) getActivity(),
+                        androidx.core.content.ContextCompat.getMainExecutor(getContext()),
+                        new androidx.biometric.BiometricPrompt.AuthenticationCallback() {
+                            @Override public void onAuthenticationSucceeded(androidx.biometric.BiometricPrompt.AuthenticationResult result) {
+                                JSObject r = new JSObject(); r.put("ok", true); r.put("available", true); call.resolve(r);
+                            }
+                            @Override public void onAuthenticationError(int code, CharSequence msg) {
+                                JSObject r = new JSObject(); r.put("ok", false); r.put("available", true); call.resolve(r);
+                            }
+                        });
+                androidx.biometric.BiometricPrompt.PromptInfo info = new androidx.biometric.BiometricPrompt.PromptInfo.Builder()
+                        .setTitle(call.getString("title", "الخزنة"))
+                        .setNegativeButtonText(call.getString("cancel", "الرمز"))
+                        .setAllowedAuthenticators(androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                        .build();
+                p.authenticate(info);
+            } catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
+        });
     }
 }

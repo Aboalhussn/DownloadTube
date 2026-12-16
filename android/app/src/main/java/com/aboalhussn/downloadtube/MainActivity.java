@@ -17,6 +17,19 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        BubbleService.appVisible(true);
+        BubbleService.start(this);
+    }
+
+    @Override
+    public void onPause() {
+        BubbleService.appVisible(false);
+        super.onPause();
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);

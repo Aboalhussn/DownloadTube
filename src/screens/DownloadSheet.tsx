@@ -1,35 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Clipboard } from '@capacitor/clipboard';
 import { useApp } from '../store';
-import { Downloader, type Kind, type MediaInfo } from '../native';
+import { Downloader, type MediaInfo } from '../native';
+import { useOptions } from './Options';
 import { Icon } from '../icons';
 import { fmtMB, fmtTime, sourceName } from '../i18n';
 
 const URL_RE = /https?:\/\/[^\s]+/i;
 const pickUrl = (txt: string) => (txt.match(URL_RE)?.[0] || '').replace(/[)\]>"'،,]+$/, '');
-const AUDIO = [320, 192, 128];
-
-function parseTime(v: string): number | null {
-  const parts = v.trim().split(':').map((x) => Number(x));
-  if (!parts.length || parts.some((x) => Number.isNaN(x) || x < 0)) return null;
-  return parts.reduce((a, x) => a * 60 + x, 0);
-}
 
 export default function DownloadSheet({ initialUrl, autoPaste, onClose, onStarted }: { initialUrl: string; autoPaste: boolean; onClose: () => void; onStarted: () => void }) {
-  const { t, s, toast } = useApp();
+  const { t, s, openPreview } = useApp();
   const [url, setUrl] = useState(initialUrl);
   const [pasted, setPasted] = useState(false);
   const [info, setInfo] = useState<MediaInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
-  const [kind, setKind] = useState<Kind>('video');
-  const [height, setHeight] = useState(s.defHeight);
-  const [kbps, setKbps] = useState(s.audioKbps);
-  const [trim, setTrim] = useState(false);
-  const [range, setRange] = useState<[number, number]>([0, 0]);
-  const [noWm, setNoWm] = useState(true);
-  const [picked, setPicked] = useState<Set<number>>(new Set());
-  const [starting, setStarting] = useState(false);
   const reqId = useRef(0);
 
   // auto paste from the clipboard when the sheet opens
@@ -66,13 +52,6 @@ export default function DownloadSheet({ initialUrl, autoPaste, onClose, onStarte
       Downloader.getInfo({ url: u }).then((inf) => {
         if (id !== reqId.current) return;
         setInfo(inf);
-        setRange([0, inf.duration || 0]);
-        setPicked(new Set(inf.entries.map((_, i) => i)));
-        const hs = inf.qualities.map((q) => q.height);
-        if (hs.length && !hs.includes(height)) {
-          const best = hs.reduce((a, h) => (Math.abs(h - s.defHeight) < Math.abs(a - s.defHeight) ? h : a), hs[0]);
-          setHeight(best);
-        }
       }).catch((e: Error) => {
         if (id !== reqId.current) return;
         setErr(/login|private|cookies|sign in/i.test(String(e?.message)) ? t.needLogin : t.badLink);
@@ -83,49 +62,7 @@ export default function DownloadSheet({ initialUrl, autoPaste, onClose, onStarte
   }, [url]);
 
   const dur = info?.duration || 0;
-  const canTrim = !!info && !info.isPlaylist && dur > 2;
-  const ratio = trim && canTrim && dur ? (range[1] - range[0]) / dur : 1;
-
-  const qualities = useMemo(() => {
-    if (!info) return [];
-    const std = [1080, 720, 480, 360];
-    const qs = info.qualities.filter((q) => std.includes(q.height));
-    const list = qs.length ? qs : info.qualities.slice(0, 4);
-    return list.map((q) => ({ ...q, bytes: q.bytes ? q.bytes + info.audioBytes : 0 }));
-  }, [info]);
-
-  const audioSize = (k: number) => (dur ? (k * 1000 * dur) / 8 : 0);
-  const selBytes = kind === 'video' ? qualities.find((q) => q.height === height)?.bytes || 0 : audioSize(kbps);
-  const sizeTxt = selBytes ? fmtMB(selBytes * ratio) : '';
-  const label = kind === 'video' ? (height ? `${height}p` : 'Best') : `MP3 ${kbps}k`;
-
-  const start = async () => {
-    if (!info || starting) return;
-    setStarting(true);
-    try {
-      const base = {
-        extractor: info.extractor, kind, height: kind === 'video' ? height : 0, audioKbps: kbps,
-        noWatermark: info.watermarkable ? noWm : undefined,
-      };
-      if (info.isPlaylist) {
-        const idx = [...picked].sort((a, b) => a - b);
-        for (const i of idx) {
-          const e = info.entries[i];
-          await Downloader.start({ ...base, url: e.url, title: e.title, thumbnail: '', duration: e.duration });
-        }
-      } else {
-        await Downloader.start({
-          ...base, url: info.url, title: info.title, thumbnail: info.thumbnail, duration: dur,
-          start: trim && canTrim ? Math.floor(range[0]) : undefined,
-          end: trim && canTrim ? Math.ceil(range[1]) : undefined,
-        });
-      }
-      toast(t.started);
-      onStarted();
-    } catch (e) {
-      toast(String((e as Error)?.message || t.badLink));
-    } finally { setStarting(false); }
-  };
+  const o = useOptions(info, onStarted);
 
   return (
     <>
@@ -179,133 +116,19 @@ export default function DownloadSheet({ initialUrl, autoPaste, onClose, onStarte
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 15, fontWeight: 700, lineHeight: 1.35, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{info.title}</div>
                   <div className="muted" style={{ fontSize: 13 }}>{info.uploader}</div>
+                  {!info.isPlaylist && <button onClick={() => openPreview(info.url)} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minHeight: 32, color: 'var(--tint)', fontSize: 13, fontWeight: 700 }}><Icon name="play" size={12} />{t.watchFirst}</button>}
                 </div>
               </div>
 
-              <div className="seg" role="tablist" aria-label={t.quality}>
-                <button role="tab" aria-selected={kind === 'video'} onClick={() => setKind('video')}><Icon name="film" size={16} />{t.video}</button>
-                <button role="tab" aria-selected={kind === 'audio'} onClick={() => setKind('audio')}><Icon name="music" size={16} />{t.audio} <span className="n">MP3</span></button>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <span className="muted" style={{ fontSize: 14 }}>{t.quality}</span>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  {kind === 'video'
-                    ? qualities.map((q) => (
-                      <button key={q.height} className="chip-q" aria-pressed={q.height === height} onClick={() => setHeight(q.height)}>
-                        <span className="n" style={{ fontSize: 15, fontWeight: 700 }}>{q.height}p</span>
-                        <span className="n muted" style={{ fontSize: 11 }}>{q.bytes ? fmtMB(q.bytes * ratio) : '—'}</span>
-                      </button>
-                    ))
-                    : AUDIO.map((k) => (
-                      <button key={k} className="chip-q" aria-pressed={k === kbps} onClick={() => setKbps(k)}>
-                        <span className="n" style={{ fontSize: 15, fontWeight: 700 }}>{k}k</span>
-                        <span className="n muted" style={{ fontSize: 11 }}>{fmtMB(audioSize(k) * ratio)}</span>
-                      </button>
-                    ))}
-                  {kind === 'video' && !qualities.length && (
-                    <button className="chip-q" aria-pressed="true"><span style={{ fontSize: 15, fontWeight: 700 }}>Best</span></button>
-                  )}
-                </div>
-              </div>
-
-              {info.watermarkable && (
-                <div style={{ background: 'var(--field)', borderRadius: 16, padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span style={{ flex: 1, fontSize: 17, fontWeight: 600 }}>{t.noWatermark}</span>
-                  <button className="switch" role="switch" aria-checked={noWm} aria-label={t.noWatermark} onClick={() => setNoWm(!noWm)} />
-                </div>
-              )}
-
-              {canTrim && (
-                <div style={{ background: 'var(--field)', borderRadius: 16, padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <Icon name="scissors" size={20} color="var(--tint-ink)" />
-                    <span style={{ flex: 1, fontSize: 17, fontWeight: 600 }}>{t.trimOnly}</span>
-                    <button className="switch" role="switch" aria-checked={trim} aria-label={t.trimOnly} onClick={() => setTrim(!trim)} />
-                  </div>
-                  {trim && <TrimRange dur={dur} value={range} onChange={setRange} />}
-                </div>
-              )}
-
-              {info.isPlaylist && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span className="muted" style={{ fontSize: 14 }}>{t.chooseItems}</span>
-                    <button className="btn-text" style={{ fontSize: 15 }} onClick={() => setPicked(picked.size === info.entries.length ? new Set() : new Set(info.entries.map((_, i) => i)))}>{t.selectAll}</button>
-                  </div>
-                  <div className="group">
-                    {info.entries.map((e, i) => (
-                      <button key={e.id + i} className="row" role="checkbox" aria-checked={picked.has(i)} onClick={() => { const n = new Set(picked); if (n.has(i)) n.delete(i); else n.add(i); setPicked(n); }}>
-                        <span style={{ width: 24, height: 24, borderRadius: 12, border: '2px solid ' + (picked.has(i) ? 'var(--tint)' : 'var(--line2)'), background: picked.has(i) ? 'var(--tint)' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: 'none' }}>{picked.has(i) && <Icon name="check" size={14} color="#fff" sw={3} />}</span>
-                        <span className="label" style={{ fontSize: 15, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{e.title}</span>
-                        {e.duration > 0 && <span className="value n" style={{ fontSize: 13 }}>{fmtTime(e.duration)}</span>}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+              {o.panel}
             </>
           )}
         </div>
         <div className="sheet-foot">
-          <button className="btn-primary" disabled={!info || starting || (info.isPlaylist && picked.size === 0)} onClick={start}>
-            <Icon name="down" size={20} color="#fff" sw={2.4} />
-            {t.download}{info && <> · <span className="n">{label}{sizeTxt ? ` · ${sizeTxt}` : ''}</span></>}
-          </button>
+          {o.button}
         </div>
       </section>
     </>
   );
 }
 
-function TrimRange({ dur, value, onChange }: { dur: number; value: [number, number]; onChange: (v: [number, number]) => void }) {
-  const { t } = useApp();
-  const ref = useRef<HTMLDivElement>(null);
-  const drag = useRef<0 | 1 | null>(null);
-  const [a, b] = value;
-  const pct = (x: number) => (dur ? (x / dur) * 100 : 0);
-
-  const move = useCallback((clientX: number) => {
-    const el = ref.current; if (!el || drag.current === null) return;
-    const r = el.getBoundingClientRect();
-    const x = Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * dur;
-    if (drag.current === 0) onChange([Math.min(x, b - 1), b]);
-    else onChange([a, Math.max(x, a + 1)]);
-  }, [a, b, dur, onChange]);
-
-  const down = (which: 0 | 1) => (e: React.PointerEvent) => {
-    drag.current = which; (e.target as HTMLElement).setPointerCapture(e.pointerId);
-  };
-  const key = (which: 0 | 1) => (e: React.KeyboardEvent) => {
-    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-    if (!step) return;
-    e.preventDefault();
-    if (which === 0) onChange([Math.max(0, Math.min(a + step, b - 1)), b]);
-    else onChange([a, Math.min(dur, Math.max(b + step, a + 1))]);
-  };
-
-  const [ea, setEa] = useState(fmtTime(a));
-  const [eb, setEb] = useState(fmtTime(b));
-  useEffect(() => setEa(fmtTime(a)), [a]);
-  useEffect(() => setEb(fmtTime(b)), [b]);
-
-  return (
-    <>
-      <div className="range" ref={ref} onPointerMove={(e) => move(e.clientX)} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)}>
-        <div className="track" />
-        <div className="fill" style={{ left: pct(a) + '%', width: pct(b - a) + '%' }} />
-        <span className="knob" role="slider" tabIndex={0} aria-label={t.from} aria-valuemin={0} aria-valuemax={dur} aria-valuenow={Math.round(a)} aria-valuetext={fmtTime(a)} style={{ left: pct(a) + '%' }} onPointerDown={down(0)} onKeyDown={key(0)} />
-        <span className="knob" role="slider" tabIndex={0} aria-label={t.to} aria-valuemin={0} aria-valuemax={dur} aria-valuenow={Math.round(b)} aria-valuetext={fmtTime(b)} style={{ left: pct(b) + '%' }} onPointerDown={down(1)} onKeyDown={key(1)} />
-      </div>
-      <div dir="ltr" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-        <label className="timebox" dir="rtl">{t.from}
-          <input className="n" value={ea} inputMode="numeric" onChange={(e) => setEa(e.target.value)} onBlur={() => { const v = parseTime(ea); if (v !== null) onChange([Math.max(0, Math.min(v, b - 1)), b]); else setEa(fmtTime(a)); }} />
-        </label>
-        <label className="timebox" dir="rtl">{t.to}
-          <input className="n" value={eb} inputMode="numeric" onChange={(e) => setEb(e.target.value)} onBlur={() => { const v = parseTime(eb); if (v !== null) onChange([a, Math.min(dur, Math.max(v, a + 1))]); else setEb(fmtTime(b)); }} />
-        </label>
-        <span dir="rtl" className="muted" style={{ fontSize: 13 }}>{t.length} <span className="n">{fmtTime(b - a)}</span></span>
-      </div>
-    </>
-  );
-}

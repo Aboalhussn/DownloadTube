@@ -6,14 +6,15 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -21,11 +22,10 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
@@ -33,39 +33,76 @@ import androidx.core.content.ContextCompat;
 
 import org.json.JSONObject;
 
-/** The floating bubble that stays over other apps. Tap opens the download sheet; drag to the X closes it. */
+/**
+ * The floating bubble over other apps. Tap opens the download sheet; drag it onto the round X at the
+ * bottom to close it. It hides itself while DownloadTube is on screen, and the on/off choice is saved,
+ * so closing it with the X really turns it off until the user switches it on again.
+ */
 public class BubbleService extends Service implements Store.Listener {
     private static final int FG_ID = 1002;
     private static final String CH = "bubble";
+    private static final String PREFS = "app";
+    private static final String K_ON = "bubbleOn";
     private static volatile boolean running = false;
+    private static volatile boolean appVisible = false;
+    private static BubbleService self;
 
     private WindowManager wm;
     private BubbleView bubble;
-    private View closeTarget;
+    private CloseTarget close;
     private WindowManager.LayoutParams lp, closeLp;
     private final Handler main = new Handler(Looper.getMainLooper());
     private int sizePx, screenW, screenH;
 
     public static boolean isRunning() { return running; }
 
+    /** The saved on/off choice (default on once the user allowed overlays). */
+    public static boolean isEnabled(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(K_ON, true);
+    }
+
+    public static void setEnabled(Context ctx, boolean on) {
+        ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(K_ON, on).apply();
+        if (on) start(ctx); else stop(ctx);
+    }
+
     public static void start(Context ctx) {
-        if (!Settings.canDrawOverlays(ctx)) return;
+        if (!Settings.canDrawOverlays(ctx) || !isEnabled(ctx) || running) return;
         ContextCompat.startForegroundService(ctx, new Intent(ctx, BubbleService.class));
     }
 
     public static void stop(Context ctx) { ctx.stopService(new Intent(ctx, BubbleService.class)); }
 
+    /** Called by MainActivity: the bubble is not needed while the app itself is open. */
+    public static void appVisible(boolean visible) {
+        appVisible = visible;
+        BubbleService s = self;
+        if (s != null) s.main.post(s::applyVisibility);
+    }
+
+    private void applyVisibility() {
+        if (bubble != null) bubble.setVisibility(appVisible ? View.GONE : View.VISIBLE);
+        if (appVisible) showClose(false);
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         running = true;
+        self = this;
         foreground();
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        screenW = dm.widthPixels; screenH = dm.heightPixels;
+        measureScreen();
         sizePx = dp(60);
         addBubble();
+        applyVisibility();
         Store.get(this).addListener(this);
+    }
+
+    private void measureScreen() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        screenW = dm.widthPixels;
+        screenH = dm.heightPixels;
     }
 
     private void foreground() {
@@ -86,7 +123,7 @@ public class BubbleService extends Service implements Store.Listener {
         ServiceCompat.startForeground(this, FG_ID, n, type);
     }
 
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     private int overlayType() {
         return Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
@@ -100,33 +137,50 @@ public class BubbleService extends Service implements Store.Listener {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.START;
-        lp.x = screenW - sizePx + dp(4);
-        lp.y = screenH / 3;
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        lp.x = sp.getBoolean("bubbleLeft", false) ? -dp(4) : screenW - sizePx - dp(4);
+        lp.y = (int) (screenH * sp.getFloat("bubbleY", 0.38f));
 
         final float[] down = new float[4];
         final boolean[] moved = {false};
+        final boolean[] over = {false};
         bubble.setOnTouchListener((v, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     down[0] = e.getRawX(); down[1] = e.getRawY(); down[2] = lp.x; down[3] = lp.y;
-                    moved[0] = false;
+                    moved[0] = false; over[0] = false;
                     return true;
-                case MotionEvent.ACTION_MOVE:
+                case MotionEvent.ACTION_MOVE: {
                     float dx = e.getRawX() - down[0], dy = e.getRawY() - down[1];
                     if (!moved[0] && Math.hypot(dx, dy) > dp(8)) { moved[0] = true; showClose(true); }
                     if (moved[0]) {
-                        lp.x = (int) (down[2] + dx); lp.y = (int) (down[3] + dy);
-                        wm.updateViewLayout(bubble, lp);
-                        if (closeTarget != null) closeTarget.setScaleX(overClose(e) ? 1.25f : 1f);
-                        if (closeTarget != null) closeTarget.setScaleY(overClose(e) ? 1.25f : 1f);
+                        boolean o = overClose(e);
+                        if (o != over[0]) {
+                            over[0] = o;
+                            if (close != null) close.setHot(o);
+                            if (o) v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                        }
+                        if (o && closeLp != null) {
+                            // stick to the centre of the X so the user sees it will close
+                            lp.x = screenW / 2 - lp.width / 2;
+                            lp.y = screenH - closeCenterFromBottom() - lp.height / 2;
+                        } else {
+                            lp.x = (int) (down[2] + dx); lp.y = (int) (down[3] + dy);
+                        }
+                        safeUpdate(bubble, lp);
                     }
                     return true;
+                }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (!moved[0]) { openSheet(); return true; }
-                    boolean close = overClose(e);
+                    if (!moved[0]) { if (e.getActionMasked() == MotionEvent.ACTION_UP) openSheet(); return true; }
                     showClose(false);
-                    if (close) { DownloaderPlugin.emitBubbleClosed(); stopSelf(); return true; }
+                    if (over[0]) {
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(K_ON, false).apply();
+                        DownloaderPlugin.emitBubbleClosed();
+                        stopSelf();
+                        return true;
+                    }
                     snap();
                     return true;
             }
@@ -135,49 +189,65 @@ public class BubbleService extends Service implements Store.Listener {
         wm.addView(bubble, lp);
     }
 
+    private int closeCenterFromBottom() { return dp(78) + dp(44); }
+
     private boolean overClose(MotionEvent e) {
-        float cx = screenW / 2f, cy = screenH - dp(110);
-        return Math.hypot(e.getRawX() - cx, e.getRawY() - cy) < dp(70);
+        float cx = screenW / 2f, cy = screenH - closeCenterFromBottom();
+        return Math.hypot(e.getRawX() - cx, e.getRawY() - cy) < dp(64);
     }
 
     private void showClose(boolean show) {
-        if (show && closeTarget == null) {
-            FrameLayout f = new FrameLayout(this);
-            GradientDrawable ring = new GradientDrawable();
-            ring.setShape(GradientDrawable.OVAL);
-            ring.setColor(Color.argb(150, 7, 15, 36));
-            ring.setStroke(dp(2), Color.WHITE, dp(6), dp(4));
-            f.setBackground(ring);
-            ImageView x = new ImageView(this);
-            x.setImageResource(R.drawable.ic_close_white);
-            int pad = dp(16);
-            x.setPadding(pad, pad, pad, pad);
-            f.addView(x, new FrameLayout.LayoutParams(-1, -1));
-            closeLp = new WindowManager.LayoutParams(dp(64), dp(64), overlayType(),
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, PixelFormat.TRANSLUCENT);
+        if (show && close == null) {
+            close = new CloseTarget(this);
+            closeLp = new WindowManager.LayoutParams(dp(88), dp(88), overlayType(),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
             closeLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             closeLp.y = dp(78);
-            closeTarget = f;
-            wm.addView(closeTarget, closeLp);
-        } else if (!show && closeTarget != null) {
-            try { wm.removeView(closeTarget); } catch (Exception ignored) { }
-            closeTarget = null;
+            wm.addView(close, closeLp);
+            close.setAlpha(0f);
+            close.animate().alpha(1f).setDuration(150).start();
+        } else if (!show && close != null) {
+            try { wm.removeView(close); } catch (Exception ignored) { }
+            close = null;
+            closeLp = null;
         }
     }
 
+    private void safeUpdate(View v, WindowManager.LayoutParams p) {
+        try { wm.updateViewLayout(v, p); } catch (Exception ignored) { }
+    }
+
     private void snap() {
-        int target = (lp.x + sizePx / 2 < screenW / 2) ? -dp(4) : screenW - sizePx + dp(4);
-        lp.y = Math.max(dp(40), Math.min(screenH - sizePx - dp(80), lp.y));
+        boolean left = lp.x + lp.width / 2 < screenW / 2;
+        int target = left ? -dp(4) : screenW - sizePx - dp(4);
+        lp.y = Math.max(dp(40), Math.min(screenH - sizePx - dp(120), lp.y));
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean("bubbleLeft", left).putFloat("bubbleY", lp.y / (float) Math.max(1, screenH)).apply();
         final int start = lp.x;
         final long t0 = System.currentTimeMillis();
         main.post(new Runnable() {
             @Override public void run() {
                 float k = Math.min(1f, (System.currentTimeMillis() - t0) / 180f);
                 lp.x = (int) (start + (target - start) * (1 - Math.pow(1 - k, 3)));
-                try { wm.updateViewLayout(bubble, lp); } catch (Exception ignored) { return; }
+                safeUpdate(bubble, lp);
                 if (k < 1f) main.postDelayed(this, 16);
             }
         });
+    }
+
+    /** Rotation: keep the bubble on the same side and at the same relative height, inside the screen. */
+    @Override
+    public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        float relY = lp.y / (float) Math.max(1, screenH);
+        boolean left = lp.x + lp.width / 2 < screenW / 2;
+        measureScreen();
+        showClose(false);
+        lp.y = Math.max(dp(24), Math.min(screenH - sizePx - dp(60), (int) (relY * screenH)));
+        lp.x = left ? -dp(4) : screenW - sizePx - dp(4);
+        safeUpdate(bubble, lp);
     }
 
     private void openSheet() {
@@ -196,6 +266,7 @@ public class BubbleService extends Service implements Store.Listener {
     @Override
     public void onDestroy() {
         running = false;
+        if (self == this) self = null;
         Store.get(this).removeListener(this);
         try { if (bubble != null) wm.removeView(bubble); } catch (Exception ignored) { }
         showClose(false);
@@ -232,6 +303,66 @@ public class BubbleService extends Service implements Store.Listener {
                 c.drawOval(r, track);
                 c.drawArc(r, -90, 360 * Math.max(0.02f, progress / 100f), false, ring);
             }
+        }
+    }
+
+    /**
+     * Round close target. Everything is drawn inside the view bounds (the view is bigger than the circle),
+     * so nothing is cut off at the edges. Turns red and grows when the bubble is over it.
+     */
+    static class CloseTarget extends View {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringP = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint xP = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint shadowP = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float d;
+        private boolean hot = false;
+        private float k = 0f; // 0 normal → 1 hot
+
+        CloseTarget(Context c) {
+            super(c);
+            d = c.getResources().getDisplayMetrics().density;
+            ringP.setStyle(Paint.Style.STROKE);
+            ringP.setStrokeWidth(2f * d);
+            ringP.setColor(Color.argb(230, 255, 255, 255));
+            xP.setStyle(Paint.Style.STROKE);
+            xP.setStrokeWidth(2.6f * d);
+            xP.setStrokeCap(Paint.Cap.ROUND);
+            xP.setColor(Color.WHITE);
+            shadowP.setColor(Color.argb(60, 0, 0, 0));
+            setContentDescription("Close bubble");
+        }
+
+        void setHot(boolean h) {
+            if (h == hot) return;
+            hot = h;
+            final float from = k, to = h ? 1f : 0f;
+            final long t0 = System.currentTimeMillis();
+            post(new Runnable() {
+                @Override public void run() {
+                    float t = Math.min(1f, (System.currentTimeMillis() - t0) / 140f);
+                    k = from + (to - from) * t;
+                    invalidate();
+                    if (t < 1f) postDelayed(this, 16);
+                }
+            });
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            float r = (32f + 8f * k) * d; // 64 dp → 80 dp, still inside the 88 dp view
+            int a = 209 + (int) (46 * k);
+            int rr = (int) (15 + (255 - 15) * k), gg = (int) (27 + (69 - 27) * k), bb = (int) (58 + (58 - 58) * k);
+            fill.setColor(Color.argb(a, rr, gg, bb));
+            c.drawCircle(cx, cy + 2 * d, r, shadowP);
+            c.drawCircle(cx, cy, r, fill);
+            if (k < 0.99f) {
+                ringP.setAlpha((int) (230 * (1 - k)));
+                c.drawCircle(cx, cy, r - ringP.getStrokeWidth() / 2f - 0.5f * d, ringP);
+            }
+            float s = (9f + 2f * k) * d;
+            c.drawLine(cx - s, cy - s, cx + s, cy + s, xP);
+            c.drawLine(cx + s, cy - s, cx - s, cy + s, xP);
         }
     }
 }
