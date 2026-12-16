@@ -120,27 +120,32 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
 
     private void doStart(PluginCall call) {
         try {
-            JSONObject it = new JSONObject(call.getData().toString());
-            String id = UUID.randomUUID().toString().substring(0, 12);
-            it.put("id", id);
-            it.put("status", "queued");
-            it.put("progress", 0);
-            it.put("speed", "");
-            it.put("eta", "");
-            it.put("totalBytes", 0);
-            it.put("doneBytes", 0);
-            it.put("fileUri", "");
-            it.put("mime", "audio".equals(it.optString("kind")) ? "audio/mpeg" : "video/mp4");
-            it.put("error", "");
-            it.put("createdAt", System.currentTimeMillis());
-            Store.get(getContext()).add(it);
-            DownloadService.run(getContext(), id);
+            String id = enqueue(getContext(), new JSONObject(call.getData().toString()));
             JSObject r = new JSObject();
             r.put("id", id);
             call.resolve(r);
         } catch (Exception e) {
             call.reject(String.valueOf(e.getMessage()));
         }
+    }
+
+    /** Adds a new download item to the store and starts the download service. Returns the item id. */
+    public static String enqueue(Context ctx, JSONObject it) throws Exception {
+        String id = UUID.randomUUID().toString().substring(0, 12);
+        it.put("id", id);
+        it.put("status", "queued");
+        it.put("progress", 0);
+        it.put("speed", "");
+        it.put("eta", "");
+        it.put("totalBytes", 0);
+        it.put("doneBytes", 0);
+        it.put("fileUri", "");
+        it.put("mime", "audio".equals(it.optString("kind")) ? "audio/mpeg" : "video/mp4");
+        it.put("error", "");
+        it.put("createdAt", System.currentTimeMillis());
+        Store.get(ctx).add(it);
+        DownloadService.run(ctx, id);
+        return id;
     }
 
     @PluginMethod
@@ -277,9 +282,7 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
         bg.execute(() -> {
             Engine.init(getContext());
             JSObject r = new JSObject();
-            String v = YoutubeDL.getInstance().versionName(getContext());
-            if (v == null) v = YoutubeDL.getInstance().version(getContext());
-            r.put("version", v == null ? "" : v);
+            r.put("version", Engine.version(getContext()));
             r.put("ready", Engine.isReady());
             call.resolve(r);
         });
@@ -290,11 +293,11 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
         bg.execute(() -> {
             try {
                 Engine.init(getContext());
-                YoutubeDL.UpdateStatus st = YoutubeDL.getInstance().updateYoutubeDL(getContext(), YoutubeDL.UpdateChannel._STABLE);
+                Engine.awaitUpdate();
+                String st = Engine.update(getContext());
                 JSObject r = new JSObject();
-                r.put("status", st == null ? "UNKNOWN" : st.name());
-                String v = YoutubeDL.getInstance().versionName(getContext());
-                r.put("version", v == null ? "" : v);
+                r.put("status", st.startsWith("ALREADY") ? "ALREADY_UP_TO_DATE" : st.startsWith("DONE") ? "DONE" : st);
+                r.put("version", Engine.version(getContext()));
                 call.resolve(r);
             } catch (Exception e) {
                 call.reject(String.valueOf(e.getMessage()));
