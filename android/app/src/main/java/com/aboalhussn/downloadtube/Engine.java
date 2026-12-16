@@ -55,6 +55,64 @@ public final class Engine {
                 Log.e(TAG, "init failed", e);
             }
         }
+        if (ready) maybeAutoUpdate(ctx.getApplicationContext());
+    }
+
+    // ---------------- keeping yt-dlp fresh ----------------
+    // Sites (YouTube above all) change often; the yt-dlp bundled in the APK goes stale within weeks and then
+    // downloads fail (e.g. ffmpeg "exited with code 8" = HTTP 403). So the app updates yt-dlp by itself
+    // once a day in the background, and info/downloads wait for a running update before they start.
+
+    private static final long UPDATE_EVERY_MS = 24L * 60 * 60 * 1000;
+    private static final long UPDATE_WAIT_MS = 120_000L;
+    private static final String PREFS = "engine";
+    private static final String K_CHECKED = "ytdlpCheckedAt";
+    private static volatile Thread updater;
+    private static volatile String lastUpdate = "";
+    private static volatile long lastAttempt = 0;
+
+    private static void maybeAutoUpdate(Context app) {
+        synchronized (LOCK) {
+            if (updater != null && updater.isAlive()) return;
+            if (System.currentTimeMillis() - lastAttempt < 60 * 60 * 1000L) return; // failed recently (offline?)
+            long last = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(K_CHECKED, 0);
+            if (System.currentTimeMillis() - last < UPDATE_EVERY_MS) return;
+            // lets the e2e tests reproduce a fresh install that still runs the bundled yt-dlp (debug builds only)
+            boolean debuggable = (app.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            if (debuggable && new File(app.getFilesDir(), "no-auto-update").exists()) return;
+            Thread t = new Thread(() -> {
+                try {
+                    YoutubeDL.UpdateStatus st = YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._STABLE);
+                    markUpdated(app);
+                    lastUpdate = String.valueOf(st);
+                    Log.i(TAG, "yt-dlp auto-update: " + st + " -> " + YoutubeDL.getInstance().versionName(app));
+                } catch (Throwable e) {
+                    // never block downloads: try again on the next start
+                    lastUpdate = "failed: " + e.getMessage();
+                    Log.w(TAG, "yt-dlp auto-update failed", e);
+                }
+            }, "ytdlp-update");
+            updater = t;
+            lastAttempt = System.currentTimeMillis();
+            t.start();
+        }
+    }
+
+    /** Remembers that yt-dlp was just updated (also used by the manual "update engine" button). */
+    static void markUpdated(Context ctx) {
+        ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong(K_CHECKED, System.currentTimeMillis()).apply();
+    }
+
+    /** Result of the last automatic update in this process ("" if none ran). */
+    public static String lastAutoUpdate() { return lastUpdate; }
+
+    public static boolean isUpdating() { Thread t = updater; return t != null && t.isAlive(); }
+
+    /** Waits (bounded) for a running background update so the next yt-dlp call uses the new version. */
+    static void awaitUpdate() {
+        Thread t = updater;
+        if (t == null || !t.isAlive() || t == Thread.currentThread()) return;
+        try { t.join(UPDATE_WAIT_MS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 
     public static boolean isReady() { return ready; }
@@ -71,6 +129,7 @@ public final class Engine {
     public static JSONObject info(Context ctx, String url) throws Exception {
         init(ctx);
         if (!ready) throw new Exception("engine not ready: " + initError);
+        awaitUpdate();
         YoutubeDLRequest req = new YoutubeDLRequest(url);
         req.addOption("-J");
         req.addOption("--flat-playlist");
@@ -208,6 +267,7 @@ public final class Engine {
     public static void run(Context ctx, String id, JSONObject it, File dir, Progress p) throws Exception {
         init(ctx);
         if (!ready) throw new Exception("engine not ready: " + initError);
+        awaitUpdate();
         YoutubeDLRequest req = request(ctx, it, dir);
         Function3<Float, Long, String, Unit> cb = (pct, eta, line) -> {
             long total = 0; String speed = "";

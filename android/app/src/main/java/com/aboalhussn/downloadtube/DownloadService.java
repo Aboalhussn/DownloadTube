@@ -186,7 +186,7 @@ public class DownloadService extends Service {
         } catch (Exception e) {
             String why = stopReason.get(id);
             if (why != null) { jobs.remove(id); finishStop(id, why); return; }
-            Log.e(TAG, "download failed " + id, e);
+            logLong(TAG, "download failed " + id + " " + it.optString("url") + " " + e.getClass().getName(), String.valueOf(e.getMessage()));
             String msg = cleanError(String.valueOf(e.getMessage()));
             store.update(id, Store.patch("status", "failed", "error", msg, "speed", ""), true);
             notifyDone(id, title, false, msg);
@@ -196,14 +196,51 @@ public class DownloadService extends Service {
         stopIfIdle();
     }
 
+    private static final java.util.regex.Pattern FFMPEG_CODE = java.util.regex.Pattern.compile("ffmpeg exited with code (-?\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern FFMPEG_MAIN = java.util.regex.Pattern.compile(
+            "(server returned|http error|forbidden|invalid data|conversion failed|error while (decoding|encoding|processing)|no such file)", java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern FFMPEG_DETAIL = java.util.regex.Pattern.compile(
+            "(server returned|http error|error opening|invalid data|conversion failed|error while|no such file|"
+                    + "could not|unable to|not supported|forbidden|failed to|error number|timed out|connection)", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** Turns yt-dlp's stderr into one line for the user; for ffmpeg failures keeps ffmpeg's own reason. */
     static String cleanError(String m) {
         String[] lines = m.split("\n");
+        String err = null;
+        int at = -1;
         for (int i = lines.length - 1; i >= 0; i--) {
             String l = lines[i].trim();
-            if (l.startsWith("ERROR:")) return l.substring(6).trim();
+            if (l.startsWith("ERROR:")) { err = l.substring(6).trim(); at = i; break; }
         }
-        String last = lines.length > 0 ? lines[lines.length - 1].trim() : m;
-        return last.length() > 300 ? last.substring(0, 300) : last;
+        if (err == null) {
+            String last = "";
+            for (int i = lines.length - 1; i >= 0 && last.isEmpty(); i--) last = lines[i].trim();
+            err = last.isEmpty() ? m.trim() : last;
+            at = lines.length;
+        }
+        java.util.regex.Matcher fc = FFMPEG_CODE.matcher(err);
+        if (fc.find()) {
+            String detail = null;
+            for (java.util.regex.Pattern p : new java.util.regex.Pattern[]{FFMPEG_MAIN, FFMPEG_DETAIL}) {
+                for (int i = at - 1; i >= 0 && detail == null; i--) {
+                    String l = lines[i].trim();
+                    if (l.isEmpty() || l.startsWith("[download]") || l.startsWith("WARNING:") || l.startsWith("frame=") || l.startsWith("size=")) continue;
+                    if (p.matcher(l).find()) detail = l.replaceAll("^\\[[^\\]]*@ ?0x[0-9a-f]+\\] ?", "");
+                }
+            }
+            String code = fc.group(1);
+            String hint = "8".equals(code) ? "HTTP 403 Forbidden" : "-5".equals(code) || "251".equals(code) ? "I/O error" : null;
+            if (detail != null) err = err + ": " + detail;
+            else if (hint != null) err = err + " (" + hint + ")";
+        }
+        return err.length() > 300 ? err.substring(0, 300) : err;
+    }
+
+    /** Logcat cuts lines at ~4 KB; log long yt-dlp output in pieces so nothing is lost. */
+    static void logLong(String tag, String head, String msg) {
+        Log.e(tag, head);
+        if (msg == null) return;
+        for (int i = 0; i < msg.length(); i += 3000) Log.e(tag, msg.substring(i, Math.min(msg.length(), i + 3000)));
     }
 
     private void notifyProgress(String id, String title, int pct, String speed) {

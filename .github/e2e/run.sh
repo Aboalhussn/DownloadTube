@@ -15,8 +15,20 @@ adb install -r -g "$TAPK" || exit 1
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS || true
 adb logcat -c || true
 
-echo "::group::instrumentation output"
-timeout 48m adb shell am instrument -w -r -e class "$CLASS" $PKG.test/androidx.test.runner.AndroidJUnitRunner | tee instr.txt
+RUNNER=$PKG.test/androidx.test.runner.AndroidJUnitRunner
+
+echo "::group::phase 1: bundled yt-dlp repro (auto-update disabled)"
+adb shell run-as $PKG mkdir -p files
+adb shell run-as $PKG touch files/no-auto-update && adb shell run-as $PKG ls -la files
+timeout 20m adb shell am instrument -w -r -e class com.aboalhussn.downloadtube.BundledReproTest $RUNNER | tee instr-repro.txt
+echo "::endgroup::"
+adb shell run-as $PKG rm -f files/no-auto-update
+adb shell run-as $PKG rm -f shared_prefs/engine.xml
+adb shell am force-stop $PKG
+sleep 2
+
+echo "::group::phase 2: main suite (fresh process, app auto-updates yt-dlp by itself)"
+timeout 48m adb shell am instrument -w -r -e class "$CLASS" $RUNNER | tee instr.txt
 echo "::endgroup::"
 
 echo "===================== E2E RESULTS ====================="
@@ -26,7 +38,7 @@ echo "======================================================="
 { echo '### DownloadTube E2E'; echo '```'; cat results.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
 
 echo "::group::app logcat (DT.*, crashes)"
-adb logcat -d -v time -s DT.E2E:V DT.Service:V DT.Engine:V DT.Store:V AndroidRuntime:E ActivityManager:W | tail -n 1500
+adb logcat -d -v time -s DT.E2E:V DT.Service:V DT.Engine:V DT.Store:V AndroidRuntime:E ActivityManager:W | tail -n 2500
 echo "::endgroup::"
 
 echo "::group::instrumentation failures"

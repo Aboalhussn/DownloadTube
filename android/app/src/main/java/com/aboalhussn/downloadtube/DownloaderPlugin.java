@@ -295,7 +295,9 @@ public class DownloaderPlugin extends Plugin implements Store.Listener {
         bg.execute(() -> {
             try {
                 Engine.init(getContext());
+                Engine.awaitUpdate();
                 YoutubeDL.UpdateStatus st = YoutubeDL.getInstance().updateYoutubeDL(getContext(), YoutubeDL.UpdateChannel._STABLE);
+                Engine.markUpdated(getContext());
                 JSObject r = new JSObject();
                 r.put("status", st == null ? "UNKNOWN" : st.name());
                 String v = YoutubeDL.getInstance().versionName(getContext());

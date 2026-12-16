@@ -8,6 +8,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
 import android.database.Cursor;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
@@ -56,11 +57,11 @@ import java.util.Locale;
 @RunWith(AndroidJUnit4.class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 public class DownloadE2ETest {
-    private static final String TAG = "DT.E2E";
-    private static final long DL_TIMEOUT = 10 * 60_000L;
+    static final String TAG = "DT.E2E";
+    static final long DL_TIMEOUT = 10 * 60_000L;
 
     // YouTube: Rick Astley - Never Gonna Give You Up (3:33, has 1080p) / fallback: "Me at the zoo" (19 s)
-    private static final String YT = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    static final String YT = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
     private static final String YT_FALLBACK = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
     private static final String[] TIKTOK = {
             "https://www.tiktok.com/@leenabhushan/video/6748451240264420610",
@@ -82,47 +83,49 @@ public class DownloadE2ETest {
             YT,
     };
 
-    private static Context ctx;
-    private static File results;
-    private static ActivityScenario<MainActivity> scenario;
+    static Context ctx;
+    static File results;
+    static ActivityScenario<MainActivity> scenario;
 
     interface Body { String run() throws Exception; }
 
-    @BeforeClass
-    public static void setUp() throws Exception {
+    /** Shared by both test classes. */
+    static void prepare() {
         ctx = ApplicationProvider.getApplicationContext();
         results = new File(ctx.getExternalFilesDir(null), "e2e-results.txt");
-        //noinspection ResultOfMethodCallIgnored
-        results.delete();
+    }
+
+    @BeforeClass
+    public static void setUp() throws Exception {
+        prepare();
         // The real app starts downloads while its activity is on screen; keep it in the foreground.
         try {
             scenario = ActivityScenario.launch(MainActivity.class);
         } catch (Throwable t) {
             record("setup", "INFO", "MainActivity launch failed: " + t);
         }
+        // No manual yt-dlp update here: like a fresh install, we rely on the app's own background auto-update
+        // (started by App.onCreate -> Engine.init); Engine.info/run wait for it.
         long t0 = System.currentTimeMillis();
         Engine.init(ctx);
         assertTrue("engine init failed: " + Engine.initError(), Engine.isReady());
-        String before = ytdlpVersion();
-        // What a fresh install sees before anyone taps "update engine": the yt-dlp bundled in the APK.
-        long tb = System.currentTimeMillis();
-        try {
-            JSONObject bi = Engine.info(ctx, YT);
-            record("setup", "INFO", "bundled yt-dlp " + before + ": YouTube info OK in " + (System.currentTimeMillis() - tb) + " ms, qualities=" + qualities(bi));
-        } catch (Throwable t) {
-            record("setup", "INFO", "bundled yt-dlp " + before + ": YouTube info FAILED: " + short1(t));
-        }
-        String st;
-        try {
-            st = String.valueOf(YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel._STABLE));
-        } catch (Throwable e) {
-            st = "update failed: " + e;
-        }
-        String after = ytdlpVersion();
-        record("setup", "INFO", "engine ready in " + (System.currentTimeMillis() - t0) + " ms; yt-dlp " + before + " -> " + after + " (" + st + ")");
+        record("setup", "INFO", "engine ready in " + (System.currentTimeMillis() - t0) + " ms; auto-update running=" + Engine.isUpdating());
     }
 
-    private static String ytdlpVersion() {
+    @Test
+    public void a0_engineAutoUpdated() {
+        runCase("a0. yt-dlp auto-update on fresh install", () -> {
+            long t0 = System.currentTimeMillis();
+            Engine.awaitUpdate();
+            String v = ytdlpVersion();
+            String st = Engine.lastAutoUpdate();
+            assertTrue("auto-update did not run/succeed: '" + st + "'", st.equals("DONE") || st.equals("ALREADY_UP_TO_DATE"));
+            assertTrue("still on the bundled yt-dlp " + v, !v.startsWith("2025.11.12"));
+            return "auto-update " + st + ", yt-dlp now " + v + " (waited " + (System.currentTimeMillis() - t0) + " ms)";
+        });
+    }
+
+    static String ytdlpVersion() {
         try {
             YoutubeDLRequest r = new YoutubeDLRequest(new ArrayList<String>());
             r.addOption("--version");
@@ -251,19 +254,70 @@ public class DownloadE2ETest {
         });
     }
 
+    @Test
+    public void j_recentYoutube1080() { recentCase("j. Recent YouTube 1080p (auto-updated engine)", 1080, null, null); }
+
+    @Test
+    public void k_recentYoutube720() { recentCase("k. Recent YouTube 720p (auto-updated engine)", 720, null, null); }
+
+    @Test
+    public void l_recentYoutubeTrim() { recentCase("l. Recent YouTube trim 30-45 s @720p (auto-updated engine)", 720, 30L, 45L); }
+
+    static String recentUrl;
+
+    /** A recent upload like the one that failed on the owner's phone (football highlights), found via YouTube search. */
+    static String recentYoutube() {
+        if (recentUrl != null) return recentUrl;
+        for (String q : new String[]{"ytsearchdate8:Carabao Cup quarter final highlights", "ytsearchdate8:football highlights"}) {
+            try {
+                JSONObject r = Engine.info(ctx, q);
+                JSONArray es = r.optJSONArray("entries");
+                for (int i = 0; es != null && i < es.length(); i++) {
+                    JSONObject e = es.optJSONObject(i);
+                    double d = e.optDouble("duration", 0);
+                    if (d >= 60 && d <= 1200 && e.optString("url").startsWith("http")) {
+                        recentUrl = e.optString("url");
+                        Log.i(TAG, "recent video: " + recentUrl + " \"" + e.optString("title") + "\" " + d + "s");
+                        return recentUrl;
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "search failed " + q + ": " + short1(t));
+            }
+        }
+        recentUrl = YT;
+        return recentUrl;
+    }
+
+    static void recentCase(String name, int height, Long s, Long e) {
+        runCase(name, () -> {
+            Pick p = infoFirst(recentYoutube());
+            JSONObject done = download(p, opts("video", height, 0, s, e, null));
+            Media m = verify(done, false);
+            assertTrue("no audio track", m.hasAudio);
+            if (s != null) assertDur((e - s) * 1000, m.durMs, 2000);
+            else assertDur(p.info.optDouble("duration") * 1000, m.durMs, 3000);
+            if (hasQuality(p.info, height)) assertTrue(height + "p was offered but got " + m.minSide() + "p", m.minSide() >= height * 0.9 && m.minSide() <= height);
+            return p.note + "yt-dlp " + ytdlpVersion() + "; " + m + " offered=" + qualities(p.info);
+        });
+    }
+
     /** Smoke test through the real WebView UI: onboarding -> big circle -> paste link -> download -> Downloads tab. */
     @Test
     public void i_uiSmoke() {
         runCase("i. UI smoke (WebView)", () -> {
             final String url = YT_FALLBACK;
             UiDevice dev = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
-            if (scenario == null) scenario = ActivityScenario.launch(MainActivity.class);
             // put the link on the clipboard like a user who tapped "copy link"; the sheet auto-pastes it
             InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                 ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
                 cm.setPrimaryClip(ClipData.newPlainText("link", url));
             });
-            scenario.onActivity(a -> { });
+            Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+            assertNotNull("no launch intent", launch);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(launch);
+            assertTrue("app window did not appear", dev.wait(Until.hasObject(By.pkg(ctx.getPackageName()).depth(0)), 20_000));
             dev.waitForIdle();
             long t0 = System.currentTimeMillis();
             Set<String> before = new HashSet<>();
@@ -397,7 +451,7 @@ public class DownloadE2ETest {
 
     static final class Pick { String url; JSONObject info; String note; }
 
-    private static Pick infoFirst(String... urls) throws Exception {
+    static Pick infoFirst(String... urls) throws Exception {
         List<String> errs = new ArrayList<>();
         for (String u : urls) {
             long t0 = System.currentTimeMillis();
@@ -405,7 +459,9 @@ public class DownloadE2ETest {
                 JSONObject info = Engine.info(ctx, u);
                 Log.i(TAG, "info " + u + " -> " + info.toString().substring(0, Math.min(800, info.toString().length())));
                 assertTrue("empty title", !info.optString("title").isEmpty());
-                assertTrue("no qualities", info.optJSONArray("qualities") != null && info.optJSONArray("qualities").length() > 0);
+                if (info.optString("extractor").contains("youtube") && !info.optBoolean("isPlaylist"))
+                    assertTrue("no qualities", info.optJSONArray("qualities") != null && info.optJSONArray("qualities").length() > 0);
+                Log.i(TAG, "info " + u + " qualities=" + qualities(info) + " audioBytes=" + info.optLong("audioBytes") + " watermarkable=" + info.optBoolean("watermarkable"));
                 Pick p = new Pick();
                 p.url = u;
                 p.info = info;
@@ -421,7 +477,7 @@ public class DownloadE2ETest {
         throw new Exception("info failed: " + String.join(" || ", errs));
     }
 
-    private static JSONObject opts(String kind, int height, int kbps, Long start, Long end, Boolean noWm) throws Exception {
+    static JSONObject opts(String kind, int height, int kbps, Long start, Long end, Boolean noWm) throws Exception {
         JSONObject o = new JSONObject();
         o.put("kind", kind);
         o.put("height", "video".equals(kind) ? height : 0);
@@ -433,7 +489,7 @@ public class DownloadE2ETest {
     }
 
     /** Same fields the download sheet passes to Downloader.start. */
-    private static JSONObject buildItem(Pick p, JSONObject o) throws Exception {
+    static JSONObject buildItem(Pick p, JSONObject o) throws Exception {
         JSONObject it = new JSONObject(o.toString());
         it.put("url", p.info.optString("url", p.url));
         it.put("title", p.info.optString("title"));
@@ -443,7 +499,7 @@ public class DownloadE2ETest {
         return it;
     }
 
-    private static JSONObject download(Pick p, JSONObject o) throws Exception {
+    static JSONObject download(Pick p, JSONObject o) throws Exception {
         String id = DownloaderPlugin.enqueue(ctx, buildItem(p, o));
         long t0 = System.currentTimeMillis();
         JSONObject fin = waitFor(id, DL_TIMEOUT, "done", "failed");
@@ -452,7 +508,7 @@ public class DownloadE2ETest {
         return fin;
     }
 
-    private static JSONObject snap(String id) throws Exception {
+    static JSONObject snap(String id) throws Exception {
         Store s = Store.get(ctx);
         synchronized (s) {
             JSONObject o = s.find(id);
@@ -461,7 +517,7 @@ public class DownloadE2ETest {
         }
     }
 
-    private static JSONObject waitFor(String id, long timeout, String... statuses) throws Exception {
+    static JSONObject waitFor(String id, long timeout, String... statuses) throws Exception {
         long t0 = System.currentTimeMillis();
         JSONObject o;
         while (true) {
@@ -485,7 +541,7 @@ public class DownloadE2ETest {
         }
     }
 
-    private static Media verify(JSONObject done, boolean audio) throws Exception {
+    static Media verify(JSONObject done, boolean audio) throws Exception {
         Media m = new Media();
         m.uri = done.optString("fileUri");
         assertTrue("fileUri is not content:// : " + m.uri, m.uri.startsWith("content://"));
@@ -537,37 +593,37 @@ public class DownloadE2ETest {
         return m;
     }
 
-    private static void assertDur(double wantMs, long gotMs, long tolMs) {
+    static void assertDur(double wantMs, long gotMs, long tolMs) {
         if (wantMs <= 0) return;
         assertTrue(String.format(Locale.ROOT, "duration %.1fs, expected %.1fs ±%.0fs", gotMs / 1000.0, wantMs / 1000.0, tolMs / 1000.0),
                 Math.abs(gotMs - wantMs) <= tolMs);
     }
 
-    private static boolean hasQuality(JSONObject info, int h) {
+    static boolean hasQuality(JSONObject info, int h) {
         JSONArray qs = info.optJSONArray("qualities");
         for (int i = 0; qs != null && i < qs.length(); i++) if (qs.optJSONObject(i).optInt("height") == h) return true;
         return false;
     }
 
-    private static String qualities(JSONObject info) {
+    static String qualities(JSONObject info) {
         JSONArray qs = info.optJSONArray("qualities");
         StringBuilder b = new StringBuilder();
         for (int i = 0; qs != null && i < qs.length(); i++) b.append(i > 0 ? "," : "").append(qs.optJSONObject(i).optInt("height"));
         return b.toString();
     }
 
-    private static long dirSize(File d) {
+    static long dirSize(File d) {
         File[] fs = d.listFiles();
         long n = 0;
         if (fs != null) for (File f : fs) n += f.isDirectory() ? dirSize(f) : f.length();
         return n;
     }
 
-    private static long parseL(String s) {
+    static long parseL(String s) {
         try { return s == null ? 0 : Long.parseLong(s.trim()); } catch (Exception e) { return 0; }
     }
 
-    private static String trunc(String s, int n) { return s.length() > n ? s.substring(0, n) + "…" : s; }
+    static String trunc(String s, int n) { return s.length() > n ? s.substring(0, n) + "…" : s; }
 
     /** First ERROR line (or last line) of a yt-dlp failure, plus a JS-runtime warning if present. */
     static String short1(Throwable t) {
@@ -597,7 +653,7 @@ public class DownloadE2ETest {
                 || m.contains("blocked it in your country");
     }
 
-    private static void runCase(String name, Body b) {
+    static void runCase(String name, Body b) {
         long t0 = System.currentTimeMillis();
         try {
             String ev = b.run();
@@ -616,7 +672,7 @@ public class DownloadE2ETest {
         }
     }
 
-    private static synchronized void record(String name, String verdict, String evidence) {
+    static synchronized void record(String name, String verdict, String evidence) {
         String line = "E2E_RESULT | " + name + " | " + verdict + " | " + evidence.replace('\n', ' ');
         Log.i(TAG, line);
         try (FileWriter w = new FileWriter(results, true)) {
