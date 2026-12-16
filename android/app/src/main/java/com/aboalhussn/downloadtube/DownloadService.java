@@ -274,6 +274,18 @@ public class DownloadService extends Service {
         }
     }
 
+    /**
+     * Android 15+: a dataSync foreground service may run 6 h per day; after that the system calls this and
+     * crashes the app if the service keeps running. Pause everything (resumable later) and stop.
+     */
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.w(TAG, "foreground time limit reached, pausing downloads");
+        for (String id : new java.util.ArrayList<>(jobs.keySet())) stop(id, "paused");
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
     @Override
     public IBinder onBind(Intent intent) { return null; }
 
